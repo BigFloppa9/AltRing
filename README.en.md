@@ -3,7 +3,7 @@
 <p align="center"><b>A ring of file actions for Windows.</b><br>
 Drag a file, hold Alt, drop it on an action.</p>
 
-<p align="center">[Русский](README.md) · **English**</p>
+<p align="center"><a href="README.md">Русский</a> · <b>English</b></p>
 
 <p align="center">
   <a href="docs/assets/showcase.mp4"><img src="docs/assets/demo.gif" width="520" alt="AltRing in action"></a><br>
