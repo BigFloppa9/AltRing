@@ -3,11 +3,11 @@
 <p align="center"><b>Кольцо действий над файлами для Windows.</b><br>
 Перетаскивание файла с клавишей Alt открывает кольцо с доступными действиями.</p>
 
-<p align="center"><b>Русский</b> · <a href="README.en.md">English</a></p>
+<p align="center"><b>русский</b> · <a href="README.en.md">English</a></p>
 
 <p align="center">
-  <a href="docs/assets/showcase.mp4"><img src="docs/assets/demo.gif" width="520" alt="AltRing в работе"></a><br>
-  <sub><a href="docs/assets/showcase.mp4">Полное видео (74 с)</a></sub>
+  <img src="docs/assets/hero-ru.png" width="100%" alt="Кольца AltRing для фото, видео и быстрое кольцо"><br>
+  <sub><a href="docs/assets/showcase.mp4">Видео работы (74 с)</a></sub>
 </p>
 
 <p align="center">
@@ -36,17 +36,17 @@
 
 <table>
   <tr>
-    <td><img src="docs/assets/photo.png" alt="Фото"></td>
-    <td><img src="docs/assets/video.png" alt="Видео: оценка размера до сжатия"></td>
-    <td><img src="docs/assets/pdf.png" alt="PDF"></td>
+    <td><img src="docs/assets/photo-ru.png" alt="Фото"></td>
+    <td><img src="docs/assets/video-ru.png" alt="Видео"></td>
+    <td><img src="docs/assets/pdf-ru.png" alt="PDF"></td>
   </tr>
-  <tr align="center"><td>Фото</td><td>Видео: размер виден заранее</td><td>PDF</td></tr>
+  <tr align="center"><td>Фото</td><td>Видео</td><td>PDF</td></tr>
   <tr>
-    <td><img src="docs/assets/folder.png" alt="Папка"></td>
-    <td><img src="docs/assets/quick.png" alt="Win + Alt"></td>
-    <td></td>
+    <td><img src="docs/assets/audio-ru.png" alt="Аудио"></td>
+    <td><img src="docs/assets/folder-ru.png" alt="Папка"></td>
+    <td><img src="docs/assets/quick-ru.png" alt="Win + Alt"></td>
   </tr>
-  <tr align="center"><td>Папка</td><td>Win + Alt</td><td></td></tr>
+  <tr align="center"><td>Аудио</td><td>Папка</td><td>Win + Alt</td></tr>
 </table>
 
 Языки интерфейса: русский, English, Español, Deutsch, Français.
@@ -73,6 +73,21 @@ AltRing быстрее на изменении размера и поворот�
 
 <sub>Консольная сборка, Linux x86-64, 1 ядро Xeon 2.1 ГГц, PNG 4000×2250 (22,8 МБ), медиана 7 запусков, ImageMagick 6.9.13, без модуля удаления фона. Само кольцо и Windows не замерялись.</sub>
 
+## Сравнение с Luma Ring
+
+[Luma Ring](https://lumaring.app/) решает похожую задачу на macOS. Скорость здесь не сравнивается: программы работают на разных системах, а замеров на одинаковом железе и файлах нет.
+
+| | AltRing | Luma Ring |
+|---|---|---|
+| Система | Windows 10/11 | macOS 14+, Apple Silicon |
+| Цена | бесплатно | $10 (после 25.12.2026 $14) |
+| Исходный код | открыт, MIT | на сайте не опубликован |
+| Размер загрузки | около 38 МБ | около 20 МБ |
+| Клавиша | Alt | Option |
+| История буфера, удаление приложений | нет | есть |
+
+<sub>Данные о Luma Ring взяты с её сайта и страницы релизов в декабре 2026.</sub>
+
 ## Сеть и данные
 
 - Если нет **ffmpeg**, программа при запуске сама ставит его через `winget`.
@@ -96,24 +111,14 @@ flowchart LR
 
 ### Windows
 
-Установить [rustup](https://rustup.rs) и [MSYS2](https://www.msys2.org). В терминале MSYS2:
+Запустить `Build.bat` из папки проекта. Скрипт проверит Rust и MinGW-w64, перед каждой установкой спросит согласие и покажет примерный размер (Enter означает «да»), соберёт программу и положит `AltRing.exe` в выбранную папку (по умолчанию «Загрузки»).
 
-```sh
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
-```
-
-Затем в PowerShell, в папке проекта:
+Вручную, если Rust и MinGW-w64 уже установлены и `C:\msys64\mingw64\bin` есть в PATH:
 
 ```powershell
-$env:Path += ";C:\msys64\mingw64\bin"
-if (-not (Get-Command x86_64-w64-mingw32-windres -ErrorAction SilentlyContinue)) {
-  Copy-Item C:\msys64\mingw64\bin\windres.exe C:\msys64\mingw64\bin\x86_64-w64-mingw32-windres.exe
-}
-rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
+rustup toolchain install stable-x86_64-pc-windows-gnu
+cargo +stable-x86_64-pc-windows-gnu build --release --target x86_64-pc-windows-gnu
 ```
-
-Результат: `target\x86_64-pc-windows-gnu\release\AltRing.exe`
 
 ### Сборка exe из Linux
 
@@ -135,3 +140,7 @@ rustup target add x86_64-pc-windows-gnu
 Для видео и аудио нужен `ffmpeg`, для удаления фона `curl`. Справка программы на русском.
 
 Тесты: `cargo test --release`
+
+## Лицензия
+
+[MIT](LICENSE)

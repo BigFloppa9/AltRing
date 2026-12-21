@@ -3,11 +3,11 @@
 <p align="center"><b>A ring of file actions for Windows.</b><br>
 Drag a file, hold Alt, drop it on an action.</p>
 
-<p align="center"><a href="README.md">Русский</a> · <b>English</b></p>
+<p align="center"><a href="README.md">русский</a> · <b>English</b></p>
 
 <p align="center">
-  <a href="docs/assets/showcase.mp4"><img src="docs/assets/demo.gif" width="520" alt="AltRing in action"></a><br>
-  <sub><a href="docs/assets/showcase.mp4">Full video (74 s)</a></sub>
+  <img src="docs/assets/hero-en.png" width="100%" alt="AltRing rings for photo, video and the quick ring"><br>
+  <sub><a href="docs/assets/showcase.mp4">Demo video (74 s)</a></sub>
 </p>
 
 <p align="center">
@@ -36,17 +36,17 @@ Drag a file, hold Alt, drop it on an action.</p>
 
 <table>
   <tr>
-    <td><img src="docs/assets/photo.png" alt="Photo"></td>
-    <td><img src="docs/assets/video.png" alt="Video: size estimate before compression"></td>
-    <td><img src="docs/assets/pdf.png" alt="PDF"></td>
+    <td><img src="docs/assets/photo-en.png" alt="Photo"></td>
+    <td><img src="docs/assets/video-en.png" alt="Video"></td>
+    <td><img src="docs/assets/pdf-en.png" alt="PDF"></td>
   </tr>
-  <tr align="center"><td>Photo</td><td>Video: size shown in advance</td><td>PDF</td></tr>
+  <tr align="center"><td>Photo</td><td>Video</td><td>PDF</td></tr>
   <tr>
-    <td><img src="docs/assets/folder.png" alt="Folder"></td>
-    <td><img src="docs/assets/quick.png" alt="Win + Alt"></td>
-    <td></td>
+    <td><img src="docs/assets/audio-en.png" alt="Audio"></td>
+    <td><img src="docs/assets/folder-en.png" alt="Folder"></td>
+    <td><img src="docs/assets/quick-en.png" alt="Win + Alt"></td>
   </tr>
-  <tr align="center"><td>Folder</td><td>Win + Alt</td><td></td></tr>
+  <tr align="center"><td>Audio</td><td>Folder</td><td>Win + Alt</td></tr>
 </table>
 
 Interface languages: Russian, English, Spanish, German, French.
@@ -73,6 +73,21 @@ AltRing is faster at resizing and rotating and uses less memory, but its files a
 
 <sub>CLI build, Linux x86-64, 1 Xeon core at 2.1 GHz, 4000×2250 PNG (22.8 MB), median of 7 runs, ImageMagick 6.9.13, background removal module left out. The ring itself and Windows were not measured.</sub>
 
+## Compared with Luma Ring
+
+[Luma Ring](https://lumaring.app/) does a similar job on macOS. Speed is not compared: the two run on different systems and there are no measurements on the same hardware and files.
+
+| | AltRing | Luma Ring |
+|---|---|---|
+| System | Windows 10/11 | macOS 14+, Apple Silicon |
+| Price | free | $10 ($14 after 25 December 2026) |
+| Source code | open, MIT | not published on its site |
+| Download size | about 38 MB | about 20 MB |
+| Key | Alt | Option |
+| Clipboard history, app uninstaller | no | yes |
+
+<sub>Luma Ring facts come from its website and releases page, December 2026.</sub>
+
 ## Network and data
 
 - If **ffmpeg** is missing, the app installs it through `winget` on startup.
@@ -96,24 +111,14 @@ You need Rust 1.97 (dependencies no longer build on 1.91).
 
 ### Windows
 
-Install [rustup](https://rustup.rs) and [MSYS2](https://www.msys2.org). In the MSYS2 terminal:
+Run `Build.bat` from the project folder. It checks for Rust and MinGW-w64, asks before each install and shows the approximate size (Enter means yes), builds the app and puts `AltRing.exe` in the folder you choose (Downloads by default). The script's messages are in Russian.
 
-```sh
-pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
-```
-
-Then in PowerShell, in the project folder:
+By hand, if Rust and MinGW-w64 are installed and `C:\msys64\mingw64\bin` is in PATH:
 
 ```powershell
-$env:Path += ";C:\msys64\mingw64\bin"
-if (-not (Get-Command x86_64-w64-mingw32-windres -ErrorAction SilentlyContinue)) {
-  Copy-Item C:\msys64\mingw64\bin\windres.exe C:\msys64\mingw64\bin\x86_64-w64-mingw32-windres.exe
-}
-rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
+rustup toolchain install stable-x86_64-pc-windows-gnu
+cargo +stable-x86_64-pc-windows-gnu build --release --target x86_64-pc-windows-gnu
 ```
-
-Output: `target\x86_64-pc-windows-gnu\release\AltRing.exe`
 
 ### Building the exe on Linux
 
@@ -135,3 +140,7 @@ rustup target add x86_64-pc-windows-gnu
 Video and audio need `ffmpeg`, background removal needs `curl`. The program help text is in Russian.
 
 Tests: `cargo test --release`
+
+## License
+
+[MIT](LICENSE)
