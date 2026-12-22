@@ -23,11 +23,31 @@ fn mail_or_link(s: &str) -> bool {
     low.contains('@') || low.starts_with("http") || low.starts_with("www.")
 }
 
+/// слово-подсказка перед секретом: «Пароль:», «token», «PIN»
+fn secret_label(s: &str) -> bool {
+    let low = s.trim().trim_end_matches([':', '=', '-']).to_lowercase();
+    ["пароль", "пароли", "password", "passwd", "pass", "pwd", "token", "токен", "secret", "секрет", "key", "ключ", "pin", "пин", "api", "код", "code"].contains(&low.as_str())
+}
+
+/// длинная «каша» из букв разного регистра, цифр и знаков: похоже на пароль или ключ
+fn looks_secret(s: &str) -> bool {
+    let n = s.chars().count();
+    if n < 10 || mail_or_link(s) { return false; }
+    let (up, lo) = (s.chars().any(|c| c.is_uppercase()), s.chars().any(|c| c.is_lowercase()));
+    let sym = s.chars().any(|c| !c.is_alphanumeric());
+    digits(s) >= 2 && letters(s) >= 3 && ((up && lo) || sym)
+}
+
 /// какие слова строки закрыть
 fn pick(line: &[Word]) -> Vec<bool> {
     let mut hide = vec![false; line.len()];
     for (i, w) in line.iter().enumerate() {
         let t = w.text.trim();
+        if looks_secret(t) { hide[i] = true; }
+        // «Пароль: xxxx» - закрывается слово после подсказки (двоеточие и знак равенства пропускаются)
+        if secret_label(t) {
+            if let Some(j) = (i + 1..line.len()).find(|&j| !matches!(line[j].text.trim(), ":" | "=" | "-" | "—")) { hide[j] = true; }
+        }
         if mail_or_link(t) {
             hide[i] = true;
             // OCR иногда режет адрес на части: «имя @ почта.ру»
@@ -48,6 +68,9 @@ fn pick(line: &[Word]) -> Vec<bool> {
     }
     hide
 }
+
+/// по каждому слову каждой строки: личные данные или нет (для подсветки в редакторе)
+pub fn flags(lines: &[Vec<Word>]) -> Vec<Vec<bool>> { lines.iter().map(|l| pick(l)).collect() }
 
 /// рамки, которые нужно закрыть; соседние слова одной строки сливаются в одну рамку
 pub fn sensitive(lines: &[Vec<Word>]) -> Vec<Box4> {
@@ -98,6 +121,19 @@ pub fn pixelate(img: &mut RgbaImage, r: Box4) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn passwords_are_found() {
+        let line = |v: &[&str]| v.iter().enumerate().map(|(i, t)| Word { text: t.to_string(), x: i as f32 * 50.0, y: 0.0, w: 40.0, h: 12.0 }).collect::<Vec<_>>();
+        let l = line(&["Пароль:", "qwerty", "логин", "admin"]);
+        assert_eq!(super::pick(&l), vec![false, true, false, false]);
+        let l = line(&["token", "=", "abc"]);
+        assert_eq!(super::pick(&l), vec![false, false, true]);
+        let l = line(&["ключ", "Xk9fT2mQpL7zA1"]);
+        assert_eq!(super::pick(&l), vec![false, true]);
+        let l = line(&["обычное", "предложение", "здесь"]);
+        assert_eq!(super::pick(&l), vec![false, false, false]);
+    }
+
     use super::*;
     fn line(words: &[&str]) -> Vec<Word> { words.iter().enumerate().map(|(i, t)| Word { text: (*t).into(), x: i as f32 * 100.0, y: 10.0, w: 90.0, h: 30.0 }).collect() }
 

@@ -8,7 +8,7 @@
 | `cargo linux` или `./build.sh linux` | `altring` (консольная, Linux x86-64) |
 | `./build.sh all` | обе сборки в `dist/` |
 
-Нужно: Rust 1.97+, для Windows-сборки на Linux ещё `rustup target add x86_64-pc-windows-gnu` и `gcc-mingw-w64-x86-64`.
+Нужно: Rust 1.85+, для Windows-сборки на Linux ещё `rustup target add x86_64-pc-windows-gnu` и `gcc-mingw-w64-x86-64`.
 Если Rust ставится без rustup (conda): положить `rust-std-x86_64-pc-windows-gnu` рядом со стандартной библиотекой, подробности в `resources/build-windows-exe-on-linux.md`.
 
 Тесты: `cargo test --release` (на Linux; проверяют логику, кольцо рисуется в PNG).

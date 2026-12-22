@@ -109,7 +109,6 @@ const WORDS: &str = "Формат|Format|Formato|Format|Format
 Рисовать|Draw|Dibujar|Zeichnen|Dessiner
 Перо|Pen|Lápiz|Stift|Stylo
 Стрелка|Arrow|Flecha|Pfeil|Flèche
-Рамка|Box|Marco|Rahmen|Cadre
 Маркер|Marker|Marcador|Marker|Surligneur
 Шаг назад|Undo|Deshacer|Zurück|Annuler
 Страницы|Pages|Páginas|Seiten|Pages
@@ -119,7 +118,37 @@ const WORDS: &str = "Формат|Format|Formato|Format|Format
 Подпись|Sign|Firmar|Signieren|Signer
 Убрать фон|Remove background|Quitar fondo|Hintergrund entfernen|Supprimer le fond
 Линия|Line|Línea|Linie|Ligne
-Стр.|Page|Pág.|Seite|Page";
+Стр.|Page|Pág.|Seite|Page
+Рамка|Frame|Marco|Rahmen|Cadre
+все|all|todas|alle|toutes
+Проверить обновления|Check for updates|Buscar actualizaciones|Nach Updates suchen|Rechercher des mises à jour
+Проверять обновления автоматически|Check for updates automatically|Buscar actualizaciones automáticamente|Automatisch nach Updates suchen|Rechercher automatiquement les mises à jour
+Установлена последняя версия|You have the latest version|Tiene la última versión|Sie haben die neueste Version|Vous avez la dernière version
+Нет соединения с сайтом|Can't reach the site|Sin conexión con el sitio|Keine Verbindung zur Seite|Site injoignable
+Проверьте подключение к интернету|Check your internet connection|Compruebe su conexión a internet|Prüfen Sie die Internetverbindung|Vérifiez votre connexion internet
+Обновление|Update|Actualización|Update|Mise à jour
+Установить сейчас?|Install now?|¿Instalar ahora?|Jetzt installieren?|Installer maintenant ?
+Да|Yes|Sí|Ja|Oui
+Нет|No|No|Nein|Non
+Напомнить позже|Remind me later|Recordar más tarde|Später erinnern|Rappeler plus tard
+Не напоминать|Don't remind me|No recordar|Nicht erinnern|Ne plus rappeler
+Загрузка обновления|Downloading update|Descargando actualización|Update wird geladen|Téléchargement de la mise à jour
+Не удалось скачать|Download failed|Error de descarga|Download fehlgeschlagen|Échec du téléchargement
+Не удалось|Failed|Error|Fehlgeschlagen|Échec
+Фиолет|Violet|Violeta|Violett|Violet
+Закат|Sunset|Atardecer|Sonnenuntergang|Couchant
+Океан|Ocean|Océano|Ozean|Océan
+Мята|Mint|Menta|Minze|Menthe
+Прямоугольник|Rectangle|Rectángulo|Rechteck|Rectangle
+Круг|Circle|Círculo|Kreis|Cercle
+Текст|Text|Texto|Text|Texte
+Скрыть|Hide|Ocultar|Verbergen|Masquer
+Заливка|Fill|Relleno|Füllung|Remplir
+осталось|left|restante|übrig|restant
+Поиск текста|Finding text|Buscando texto|Suche Text|Recherche du texte
+Текст не найден: рамкой|No text found: use a box|Sin texto: use un cuadro|Kein Text: Rahmen ziehen|Pas de texte : cadre
+Клик и Enter|Click, then Enter|Clic y Enter|Klick, dann Enter|Clic puis Entrée
+Слова: клик или протяжка|Words: click or drag|Palabras: clic o arrastre|Wörter: Klick oder ziehen|Mots : clic ou glisser";
 
 pub fn t(key: &str) -> &str {
     WORDS.lines().find(|l| l.split('|').next() == Some(key)).and_then(|l| l.split('|').nth(LANG.load(Relaxed))).unwrap_or(key)
@@ -150,7 +179,8 @@ pub fn ring(kind: usize, codecs: &[Item], ext: &str, undo: bool, count: usize) -
             let mut v = vec![format(&[("JPG", "jpg"), ("PNG", "png"), ("WebP", "webp")]), item("Сжать", "shrink"),
                 group("Размер", "", list(&[("75%", "75"), ("50%", "50"), ("25%", "25")])), crop(),
                 group("Повернуть", "", list(&[("Вправо", "rot"), ("Влево", "rotl"), ("180°", "rot180")])),
-                group("Фильтр", "", list(&[("Ч/Б", "f_bw"), ("Тёплый", "f_warm"), ("Холодный", "f_cool"), ("Сепия", "f_sepia"), ("Негатив", "f_inv"), ("Контраст", "f_con"), ("Ярче", "f_bri")]))];
+                group("Фильтр", "", list(&[("Ч/Б", "f_bw"), ("Тёплый", "f_warm"), ("Холодный", "f_cool"), ("Сепия", "f_sepia"), ("Негатив", "f_inv"), ("Контраст", "f_con"), ("Ярче", "f_bri")])),
+                group("Рамка", "", list(&[("Фиолет", "fr0"), ("Закат", "fr1"), ("Океан", "fr2"), ("Мята", "fr3"), ("Графит", "fr4"), ("Светлая", "fr5")]))];
             if count > 1 { v.push(group("Коллаж", "", list(&[("Рядом", "collagh"), ("Столбцом", "collagv"), ("Сеткой", "collage")]))); }
             let mut f = file();
             f.sub.insert(0, item("Поверх", "float"));
@@ -192,7 +222,7 @@ pub fn quick() -> Vec<Item> {
 mod tests {
     #[test]
     fn menus() {
-        assert_eq!(super::ring(0, &[], "", false, 1).len(), 8);
+        assert_eq!(super::ring(0, &[], "", false, 1).len(), 9);
         assert!(super::ring(1, &[], "", false, 1).iter().all(|i| i.label != "Сжать"));
         assert!(super::WORDS.lines().all(|l| l.split('|').count() == 5));
     }

@@ -1,5 +1,5 @@
 use crate::{items::Item, photo::{self, convert, free_path}};
-use std::{error::Error, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, sync::OnceLock};
+use std::{error::Error, io::{BufRead, BufReader, Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Mutex, OnceLock}, time::Instant};
 
 pub const VENDORS: [(&str, &str); 3] = [("VEN_10DE", "NVIDIA"), ("VEN_1002", "AMD"), ("VEN_8086", "Intel")];
 /// обложка и теги остаются в файле
@@ -7,6 +7,69 @@ const TAGS: &str = "-map 0:a -map 0:v? -c:v copy -map_metadata 0 -id3v2_version 
 const ENC: [&str; 3] = ["nvenc", "amf", "qsv"];
 /// кодеки, которые видеокарта реально закодировала при запуске
 pub static CODECS: OnceLock<(usize, Vec<usize>)> = OnceLock::new();
+
+thread_local! {
+    /// номер карточки уведомления, для которой работает этот поток (0 - никакой)
+    pub static JOB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+/// готовность долгих работ: номер карточки, доля, начало
+static PROG: Mutex<Vec<(u32, f32, Instant)>> = Mutex::new(Vec::new());
+
+/// работа сообщает долю сделанного (0..1); без номера карточки ничего не делает
+pub fn report(done: f32) {
+    let id = JOB.with(|j| j.get());
+    if id == 0 { return; }
+    let mut g = PROG.lock().unwrap_or_else(|e| e.into_inner());
+    match g.iter_mut().find(|p| p.0 == id) { Some(p) => p.1 = done, None => g.push((id, done, Instant::now())) }
+}
+
+/// доля готовности и оценка оставшихся секунд; None, пока работа не сообщила о себе
+pub fn progress(id: u32) -> Option<(f32, f64)> {
+    let g = PROG.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, done, start) = *g.iter().find(|p| p.0 == id)?;
+    let done = done.clamp(0.0, 1.0);
+    let left = if done > 0.02 { start.elapsed().as_secs_f64() * (1.0 - done) as f64 / done as f64 } else { 0.0 };
+    Some((done, left))
+}
+
+/// оценка оставшегося времени, которая не дёргается: пересчёт раз в 2 секунды, уменьшение принимается сразу,
+/// увеличение - только если оценка выросла три проверки подряд
+pub struct Eta { base: f64, at: Instant, checked: Instant, rises: u8 }
+
+impl Eta {
+    pub fn new(raw: f64, now: Instant) -> Eta { Eta { base: raw, at: now, checked: now, rises: 0 } }
+    /// что показывать сейчас, если сырая оценка raw
+    pub fn show(&mut self, raw: f64, now: Instant) -> f64 {
+        let cur = (self.base - now.saturating_duration_since(self.at).as_secs_f64()).max(0.0);
+        if now.saturating_duration_since(self.checked).as_millis() < 2000 { return cur; }
+        self.checked = now;
+        if raw <= cur { self.base = raw; self.at = now; self.rises = 0; return raw; }
+        self.rises += 1;
+        if self.rises >= 3 { self.base = raw; self.at = now; self.rises = 0; return raw; }
+        cur
+    }
+}
+
+pub fn finish(id: u32) { PROG.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.0 != id); }
+
+/// запускает ffmpeg с отчётом о ходе работы; total - длительность результата в секундах
+fn run_progress(mut c: Command, out: &Path, total: f64) -> Result<std::process::ExitStatus, Box<dyn Error>> {
+    // отчёт о ходе - до выходного файла: всё после него ffmpeg считает новым выходом
+    c.args(["-nostats", "-progress", "pipe:1"]).arg(out).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn()?;
+    // журнал ошибок читается отдельно, иначе заполненный канал остановит ffmpeg
+    let err = child.stderr.take();
+    let log = std::thread::spawn(move || { let mut s = String::new(); if let Some(mut e) = err { let _ = e.read_to_string(&mut s); } s });
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let (Some(us), true) = (line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()), total > 0.0) { report((us / 1e6 / total) as f32); }
+        }
+    }
+    let status = child.wait()?;
+    LAST_LOG.with(|l| *l.borrow_mut() = log.join().unwrap_or_default());
+    Ok(status)
+}
+thread_local! { static LAST_LOG: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
 
 /// 0 фото, 1 видео, 2 аудио, 3 остальное (и смесь разных типов)
 pub fn kind(files: &[PathBuf]) -> usize {
@@ -149,11 +212,62 @@ pub fn clipboard(value: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// куда ffmpeg пишет, пока работа не закончена: временная папка; рядом с исходным файлом недоделанного файла не видно
+fn staged(out: &Path) -> PathBuf {
+    let dir = std::env::temp_dir().join("AltRing");
+    let _ = std::fs::create_dir_all(&dir);
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    dir.join(format!("{n}_{}", out.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// готовый файл переезжает на место (между дисками - копированием)
+fn settle_file(tmp: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
+    if std::fs::rename(tmp, out).is_ok() { return Ok(()); }
+    std::fs::copy(tmp, out)?;
+    let _ = std::fs::remove_file(tmp);
+    Ok(())
+}
+
+/// сколько звуковых дорожек в видео (например, звук системы и микрофон отдельно)
+pub fn audio_tracks(f: &Path) -> usize {
+    let Some(tool) = ffmpeg_path() else { return 0 };
+    let info = String::from_utf8_lossy(&quiet(&tool).arg("-i").arg(f).output().map(|o| o.stderr).unwrap_or_default()).into_owned();
+    info.lines().filter(|l| l.trim_start().starts_with("Stream #") && l.contains("Audio:")).count()
+}
+
+/// какие потоки брать: первое видео и выбранная дорожка (None - все дорожки по порядку).
+/// Без явного выбора ffmpeg берёт дорожку с наибольшим числом каналов (часто микрофон), а плееры - первую
+fn stream_maps(track: Option<usize>) -> Vec<String> {
+    let audio = match track { Some(n) => format!("0:a:{n}"), None => "0:a?".to_string() };
+    ["-map", "0:v:0?", "-map", &audio].map(String::from).to_vec()
+}
+
+/// размер кадра видео в пикселях (из сведений ffmpeg; с учётом поворота экрана)
+pub fn video_size(f: &Path) -> Option<(u32, u32)> {
+    let tool = ffmpeg_path()?;
+    let info = String::from_utf8_lossy(&quiet(&tool).arg("-i").arg(f).output().ok()?.stderr).into_owned();
+    let line = info.lines().find(|l| l.contains("Video:"))?;
+    let (w, h) = line.split(|c: char| !(c.is_ascii_digit() || c == 'x')).find_map(|t| {
+        let (a, b) = t.split_once('x')?;
+        let (a, b) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
+        (a >= 16 && b >= 16).then_some((a, b))
+    })?;
+    // у снятых на телефон роликов кадр повёрнут меткой: ffmpeg показывает его уже стоящим
+    let turned = info.lines().any(|l| l.contains("rotation of") && (l.contains("90") || l.contains("270")));
+    Some(if turned { (h, w) } else { (w, h) })
+}
+
 fn ff(tool: &Path, input: &Path, opts: &str, out: &Path) -> Result<(), Box<dyn Error>> {
-    let o = quiet(tool).args(["-loglevel", "error", "-n", "-i"]).arg(input).args(opts.split(' ')).arg(out).output()?;
-    if o.status.success() { return Ok(()); }
-    let _ = std::fs::remove_file(out);
-    let log = String::from_utf8_lossy(&o.stderr);
+    let total = seconds(tool, input).unwrap_or(0.0);
+    let mut c = quiet(tool);
+    c.args(["-loglevel", "error", "-n", "-i"]).arg(input);
+    // видео сохраняет все дорожки звука в исходном порядке, если вызывающий не выбрал потоки сам
+    if kind(&[input.to_path_buf()]) == 1 && !opts.split(' ').any(|o| matches!(o, "-map" | "-vn" | "-an")) { c.args(stream_maps(None)); }
+    c.args(opts.split(' '));
+    let tmp = staged(out);
+    if run_progress(c, &tmp, total)?.success() { return settle_file(&tmp, out); }
+    let _ = std::fs::remove_file(&tmp);
+    let log = LAST_LOG.with(|l| l.borrow().clone());
     Err(format!("ffmpeg: {}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ошибка").trim()).into())
 }
 
@@ -226,6 +340,7 @@ fn one(f: &Path, act: &str, folder: Option<&Path>) -> Result<(), Box<dyn Error>>
         "unsort" => unsort(f)?,
         "qr" => qr(f)?,
         "bg" => { crate::bg::remove(f)?; }
+        a if a.starts_with("fr") && a.len() == 3 => { framed(f, a[2..].parse().unwrap_or(0))?; }
         "clean" => {
             // пересохранение без EXIF (ни геометки, ни модели камеры) и без читаемых почты, телефонов, номеров карт и машин на самой картинке
             let mut decoder = image::ImageReader::open(f)?.with_guessed_format()?.into_decoder()?;
@@ -249,10 +364,14 @@ fn one(f: &Path, act: &str, folder: Option<&Path>) -> Result<(), Box<dyn Error>>
             let codec = match CODECS.get() { Some((v, w)) if w.contains(&0) => format!("h264_{}", ENC[*v]), _ => "libx264".into() };
             let out = free_path(f, &format!("_{}mb", &act[2..]), "mp4");
             let opts = format!("-vf scale=trunc(iw/2)*2:trunc(ih/2)*2 -c:v {codec} -b:v {rate} -maxrate {rate} -bufsize {} -pix_fmt yuv420p -c:a aac -b:a 96k", rate * 2);
-            if !quiet(&tool).args(["-loglevel", "error", "-n", "-i"]).arg(f).args(opts.split(' ')).arg(&out).status()?.success() {
-                let _ = std::fs::remove_file(&out);
+            let mut c = quiet(&tool);
+            c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(None)).args(opts.split(' '));
+            let tmp = staged(&out);
+            if !run_progress(c, &tmp, secs)?.success() {
+                let _ = std::fs::remove_file(&tmp);
                 return Err("ошибка ffmpeg".into());
             }
+            settle_file(&tmp, &out)?;
         }
         "rot" | "rotl" | "rot180" => {
             let img = image::open(f)?;
@@ -297,7 +416,7 @@ fn one(f: &Path, act: &str, folder: Option<&Path>) -> Result<(), Box<dyn Error>>
                 "mute" => ("_mute", "", "-an -c:v copy".into()),
                 "norm" => {
                     let filter = "loudnorm";
-                    let opts = if !audio { format!("-c:v copy -af {filter}") } else if ext.eq_ignore_ascii_case("mp3") { format!("{TAGS} -af {filter}") } else { format!("-vn -map_metadata 0 -af {filter}") };
+                    let opts = if !audio { format!("-map 0:v:0? -map 0:a:0? -c:v copy -af {filter}") } else if ext.eq_ignore_ascii_case("mp3") { format!("{TAGS} -af {filter}") } else { format!("-vn -map_metadata 0 -af {filter}") };
                     ("_vol", "", opts)
                 }
                 "av1" => ("_av1", "mp4", format!("{EVEN} {}", av1_args().ok_or("нет кодера AV1")?)),
@@ -541,9 +660,9 @@ fn player() -> Option<PathBuf> {
 }
 
 /// звук фрагмента без окна (ffplay из пакета ffmpeg); db - громкость для предпросмотра
-pub fn play_audio(f: &Path, start: f64, len: f64, db: Option<f32>) -> std::io::Result<std::process::Child> {
+pub fn play_audio(f: &Path, start: f64, len: f64, db: Option<f32>, track: usize) -> std::io::Result<std::process::Child> {
     let mut c = quiet(player().ok_or_else(|| std::io::Error::other("ffmpeg"))?);
-    c.args(["-loglevel", "quiet", "-nodisp", "-vn", "-autoexit", "-ss"]).arg(format!("{start:.3}")).arg("-t").arg(format!("{len:.3}"));
+    c.args(["-loglevel", "quiet", "-nodisp", "-vn", "-autoexit", "-ast"]).arg(format!("a:{track}")).arg("-ss").arg(format!("{start:.3}")).arg("-t").arg(format!("{len:.3}"));
     if let Some(db) = db { c.arg("-af").arg(format!("volume={db:.1}dB")); }
     c.arg(f).spawn()
 }
@@ -557,15 +676,16 @@ pub fn play_frames(f: &Path, start: f64, len: f64, w: u32, h: u32) -> std::io::R
 }
 
 fn run_ff(mut c: Command, out: &Path) -> Result<(), Box<dyn Error>> {
-    let o = c.arg(out).output()?;
-    if o.status.success() { return Ok(()); }
-    let _ = std::fs::remove_file(out);
+    let tmp = staged(out);
+    let o = c.arg(&tmp).output()?;
+    if o.status.success() { return settle_file(&tmp, out); }
+    let _ = std::fs::remove_file(&tmp);
     let log = String::from_utf8_lossy(&o.stderr);
     Err(format!("ffmpeg: {}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ошибка").trim()).into())
 }
 
 /// фрагмент [start, end]: видео перекодируется (точное попадание в кадр), звук копируется без потерь
-pub fn cut(f: &Path, start: f64, end: f64) -> Result<PathBuf, Box<dyn Error>> {
+pub fn cut(f: &Path, start: f64, end: f64, track: Option<usize>) -> Result<PathBuf, Box<dyn Error>> {
     let tool = ffmpeg().ok_or("ffmpeg не найден")?;
     let ext = f.extension().unwrap_or_default().to_string_lossy().into_owned();
     let audio = kind(&[f.to_path_buf()]) == 2;
@@ -575,7 +695,9 @@ pub fn cut(f: &Path, start: f64, end: f64) -> Result<PathBuf, Box<dyn Error>> {
     let mut result = Ok(());
     for v in variants {
         let mut c = quiet(&tool);
-        c.args(["-loglevel", "error", "-n", "-ss"]).arg(format!("{start:.3}")).arg("-i").arg(f).arg("-t").arg(format!("{:.3}", end - start)).args(v);
+        c.args(["-loglevel", "error", "-n", "-ss"]).arg(format!("{start:.3}")).arg("-i").arg(f).arg("-t").arg(format!("{:.3}", end - start));
+        if !audio { c.args(stream_maps(track)); }
+        c.args(v);
         result = run_ff(c, &out);
         if result.is_ok() { break; }
     }
@@ -629,20 +751,23 @@ fn save_image(img: image::DynamicImage, out: &Path, ext: &str) -> Result<(), Box
     Ok(())
 }
 
-/// рамка r = [x, y, w, h] в долях кадра (0..1)
-pub fn crop(f: &Path, r: [f32; 4]) -> Result<PathBuf, Box<dyn Error>> {
+/// рамка r = [x, y, w, h] в долях кадра (0..1); rot - поворот кадра четвертями по часовой, рамка задана уже на повёрнутом кадре
+pub fn crop(f: &Path, r: [f32; 4], rot: u8, track: Option<usize>) -> Result<PathBuf, Box<dyn Error>> {
+    let rot = rot % 4;
     if kind(&[f.to_path_buf()]) == 1 {
         let tool = ffmpeg().ok_or("ffmpeg не найден")?;
         let out = free_path(f, "_crop", "mp4");
         let even = |v: f32, side: &str| format!("trunc({side}*{v:.5}/2)*2");
-        let filter = format!("crop={}:{}:{}:{}", even(r[2], "iw"), even(r[3], "ih"), even(r[0], "iw"), even(r[1], "ih"));
+        let turn = match rot { 1 => "transpose=1,", 2 => "transpose=1,transpose=1,", 3 => "transpose=2,", _ => "" };
+        let filter = format!("{turn}crop={}:{}:{}:{}", even(r[2], "iw"), even(r[3], "ih"), even(r[0], "iw"), even(r[1], "ih"));
         let mut c = quiet(tool);
-        c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(["-vf", &filter, "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]);
+        c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(track)).args(["-vf", &filter, "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]);
         run_ff(c, &out)?;
         Ok(out)
     } else {
         let ext = f.extension().unwrap_or_default().to_string_lossy().into_owned();
-        let img = photo::open_oriented(f)?;
+        let mut img = photo::open_oriented(f)?;
+        for _ in 0..rot { img = img.rotate90(); }
         let (iw, ih) = (img.width(), img.height());
         let (x, y) = (((r[0] * iw as f32).round() as u32).min(iw - 1), ((r[1] * ih as f32).round() as u32).min(ih - 1));
         let (w, h) = (((r[2] * iw as f32).round() as u32).clamp(1, iw - x), ((r[3] * ih as f32).round() as u32).clamp(1, ih - y));
@@ -652,8 +777,170 @@ pub fn crop(f: &Path, r: [f32; 4]) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
+/// стили рамки: два цвета градиента по диагонали и тёмная ли подложка
+pub const FRAMES: [([u8; 3], [u8; 3]); 6] = [
+    ([92, 70, 255], [214, 40, 190]), ([255, 138, 72], [226, 44, 112]), ([22, 132, 255], [20, 206, 190]),
+    ([58, 196, 140], [190, 232, 92]), ([58, 60, 70], [18, 18, 24]), ([240, 240, 248], [200, 212, 236])];
+
+/// картинка на градиентной подложке: поля, скруглённые углы, мягкая тень (как скриншот для публикации)
+pub fn framed(f: &Path, style: usize) -> Result<PathBuf, Box<dyn Error>> {
+    use tiny_skia::*;
+    let (c1, c2) = FRAMES[style.min(FRAMES.len() - 1)];
+    let img = photo::open_oriented(f)?.to_rgba8();
+    let (iw, ih) = (img.width(), img.height());
+    let pad = ((iw.max(ih) as f32 * 0.07).round() as u32).clamp(24, 400);
+    let (w, h) = (iw + 2 * pad, ih + 2 * pad);
+    let radius = (iw.min(ih) as f32 * 0.035).clamp(6.0, 60.0);
+    let mut canvas = Pixmap::new(w, h).ok_or("картинка слишком большая")?;
+    // подложка
+    let mut bg = Paint::default();
+    bg.shader = LinearGradient::new(Point::from_xy(0.0, 0.0), Point::from_xy(w as f32, h as f32),
+        vec![GradientStop::new(0.0, Color::from_rgba8(c1[0], c1[1], c1[2], 255)), GradientStop::new(1.0, Color::from_rgba8(c2[0], c2[1], c2[2], 255))],
+        SpreadMode::Pad, Transform::identity()).ok_or("градиент")?;
+    canvas.fill_rect(Rect::from_xywh(0.0, 0.0, w as f32, h as f32).ok_or("размер")?, &bg, Transform::identity(), None);
+    let round = |x: f32, y: f32, rw: f32, rh: f32| -> Option<Path> {
+        let k = radius * 0.5523;
+        let mut b = PathBuilder::new();
+        b.move_to(x + radius, y); b.line_to(x + rw - radius, y);
+        b.cubic_to(x + rw - radius + k, y, x + rw, y + radius - k, x + rw, y + radius); b.line_to(x + rw, y + rh - radius);
+        b.cubic_to(x + rw, y + rh - radius + k, x + rw - radius + k, y + rh, x + rw - radius, y + rh); b.line_to(x + radius, y + rh);
+        b.cubic_to(x + radius - k, y + rh, x, y + rh - radius + k, x, y + rh - radius); b.line_to(x, y + radius);
+        b.cubic_to(x, y + radius - k, x + radius - k, y, x + radius, y);
+        b.close();
+        b.finish()
+    };
+    // тень: тёмная плашка, размытая и сдвинутая вниз
+    let dark = style != 4;
+    let mut shadow = Pixmap::new(w, h).ok_or("тень")?;
+    let mut sp = Paint::default();
+    sp.set_color_rgba8(0, 0, 0, if dark { 120 } else { 200 });
+    sp.anti_alias = true;
+    if let Some(p) = round(pad as f32, pad as f32 + pad as f32 * 0.18, iw as f32, ih as f32) { shadow.fill_path(&p, &sp, FillRule::Winding, Transform::identity(), None); }
+    let mut sh = image::RgbaImage::new(w, h);
+    for (to, from) in sh.pixels_mut().zip(shadow.pixels()) { let c = from.demultiply(); *to = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]); }
+    let blurred = image::imageops::blur(&sh, pad as f32 * 0.35);
+    let mut shadow = Pixmap::new(w, h).ok_or("тень")?;
+    for (to, from) in shadow.pixels_mut().iter_mut().zip(blurred.pixels()) { *to = ColorU8::from_rgba(from[0], from[1], from[2], from[3]).premultiply(); }
+    canvas.draw_pixmap(0, 0, shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    // картинка в скруглённой рамке
+    let mut shot = Pixmap::new(iw, ih).ok_or("картинка")?;
+    for (to, from) in shot.pixels_mut().iter_mut().zip(img.pixels()) { *to = ColorU8::from_rgba(from[0], from[1], from[2], from[3]).premultiply(); }
+    let mut mask = Mask::new(w, h).ok_or("маска")?;
+    if let Some(p) = round(pad as f32, pad as f32, iw as f32, ih as f32) { mask.fill_path(&p, FillRule::Winding, true, Transform::identity()); }
+    canvas.draw_pixmap(pad as i32, pad as i32, shot.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+    let mut out_img = image::RgbaImage::new(w, h);
+    for (to, from) in out_img.pixels_mut().zip(canvas.pixels()) { let c = from.demultiply(); *to = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]); }
+    let out = free_path(f, "_frame", "png");
+    out_img.save(&out)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn first_audio_track_is_default_and_choice_is_kept() {
+        let Some(tool) = super::ffmpeg() else { return };
+        let dir = std::env::temp_dir().join("altring_tracks");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("two.mp4");
+        let _ = std::fs::remove_file(&src);
+        // дорожка 1 моно (система), дорожка 2 стерео (микрофон): ffmpeg без указаний взял бы стерео
+        let made = super::quiet(&tool).args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=2", "-f", "lavfi", "-i", "sine=f=440:duration=2", "-f", "lavfi", "-i", "sine=f=880:duration=2",
+            "-map", "0", "-map", "1", "-map", "2", "-ac:a:1", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]).arg(&src).status().is_ok_and(|s| s.success());
+        if !made { return; }
+        assert_eq!(super::audio_tracks(&src), 2);
+        let layout = |f: &std::path::Path| -> String {
+            let info = String::from_utf8_lossy(&super::quiet(&tool).arg("-i").arg(f).output().unwrap().stderr).into_owned();
+            info.lines().filter(|l| l.contains("Audio:")).map(|l| if l.contains("mono") { "mono" } else { "stereo" }).collect::<Vec<_>>().join(",")
+        };
+        let first = super::cut(&src, 0.0, 1.0, Some(0)).unwrap();
+        assert_eq!(layout(&first), "mono", "выбрана первая дорожка");
+        let second = super::cut(&src, 0.0, 1.0, Some(1)).unwrap();
+        assert_eq!(layout(&second), "stereo");
+        let all = super::cut(&src, 0.0, 1.0, None).unwrap();
+        assert_eq!(layout(&all), "mono,stereo", "все дорожки в исходном порядке");
+        let cropped = super::crop(&src, [0.0, 0.0, 0.5, 0.5], 0, Some(0)).unwrap();
+        assert_eq!(layout(&cropped), "mono");
+        assert_eq!(super::video_size(&src), Some((160, 120)));
+        for f in [first, second, all, cropped] { let _ = std::fs::remove_file(f); }
+    }
+
+
+    #[test]
+    fn eta_does_not_jump_up() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut e = super::Eta::new(100.0, t0);
+        assert_eq!(e.show(300.0, at(1)).round(), 99.0, "слишком рано для пересчёта: просто идёт отсчёт");
+        assert_eq!(e.show(300.0, at(2)).round(), 98.0, "первый рост игнорируется");
+        assert_eq!(e.show(300.0, at(4)).round(), 96.0, "второй тоже");
+        assert_eq!(e.show(300.0, at(6)), 300.0, "третий подряд принят");
+        assert_eq!(e.show(40.0, at(8)), 40.0, "уменьшение принимается сразу");
+        let mut e = super::Eta::new(100.0, t0);
+        e.show(300.0, at(2)); e.show(300.0, at(4));
+        assert_eq!(e.show(50.0, at(6)), 50.0, "рост прерван снижением");
+        assert_eq!(e.show(400.0, at(8)).round(), 48.0, "счёт ростов начат заново");
+    }
+
+
+    #[test]
+    fn crop_with_rotation_turns_clockwise() {
+        let dir = std::env::temp_dir().join("altring_rot");
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("lr.png");
+        // слева красный, справа синий
+        image::RgbaImage::from_fn(8, 4, |x, _| if x < 4 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) }).save(&f).unwrap();
+        let out = super::crop(&f, [0.0, 0.0, 1.0, 1.0], 1, None).unwrap();
+        let img = image::open(&out).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (4, 8));
+        assert_eq!(img.get_pixel(1, 0).0[0], 255, "левая половина после поворота вверху");
+        assert_eq!(img.get_pixel(1, 7).0[2], 255);
+        let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    fn framed_puts_picture_on_gradient() {
+        let src = std::path::Path::new("/home/claude/model/toothless.png");
+        if !src.exists() { return; }
+        let dir = std::env::temp_dir().join("altring_frame");
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("shot.png");
+        std::fs::copy(src, &f).unwrap();
+        for style in 0..6 {
+            let out = super::framed(&f, style).unwrap();
+            let img = image::open(&out).unwrap().to_rgba8();
+            let (w, h) = img.dimensions();
+            assert!(w > 715 && h > 649);
+            assert_eq!(img.get_pixel(2, 2).0[3], 255, "подложка непрозрачная");
+            assert_ne!(img.get_pixel(2, 2).0, img.get_pixel(w - 3, h - 3).0, "градиент меняется по диагонали");
+            if style == 0 { img.save("/tmp/frame_preview.png").unwrap(); }
+            let _ = std::fs::remove_file(out);
+        }
+    }
+
+    #[test]
+    fn progress_is_reported_by_ffmpeg() {
+        super::report(0.4); // без номера работы ничего не записывается
+        super::JOB.with(|j| j.set(4242));
+        super::report(0.5);
+        assert_eq!(super::progress(4242).map(|p| p.0), Some(0.5));
+        super::finish(4242);
+        assert!(super::progress(4242).is_none());
+        let Some(tool) = super::ffmpeg() else { return };
+        let dir = std::env::temp_dir().join("altring_prog");
+        let _ = std::fs::create_dir_all(&dir);
+        let (src, out) = (dir.join("in.mp4"), dir.join("out.mp4"));
+        let _ = std::fs::remove_file(&out);
+        if !super::quiet(&tool).args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=3", "-pix_fmt", "yuv420p"]).arg(&src).status().is_ok_and(|s| s.success()) { return; }
+        super::JOB.with(|j| j.set(4343));
+        super::ff(&tool, &src, "-c:v libx264 -preset ultrafast", &out).unwrap();
+        let done = super::progress(4343).map(|p| p.0).unwrap();
+        assert!(done > 0.9, "ход работы дошёл до конца: {done}");
+        super::finish(4343);
+    }
+
     #[test]
     fn rules() {
         let r = super::parse_rules(super::DEFAULT_RULES);

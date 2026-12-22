@@ -38,10 +38,10 @@ pub fn run(args: Vec<String>) -> i32 {
         "-h" | "--help" | "help" => { println!("{HELP}"); return 0 }
         "--version" | "-V" => { println!("AltRing {}", env!("CARGO_PKG_VERSION")); return 0 }
         "действия" | "list" => { list(); return 0 }
-        "cut" => file().and_then(|f| Ok((f, num(&args, 2, "начало")?, num(&args, 3, "конец")?))).and_then(|(f, a, b)| media::cut(&f, a, b).map(|o| vec![o]).map_err(|e| e.to_string())),
+        "cut" => file().and_then(|f| Ok((f, num(&args, 2, "начало")?, num(&args, 3, "конец")?))).and_then(|(f, a, b)| media::cut(&f, a, b, None).map(|o| vec![o]).map_err(|e| e.to_string())),
         "volume" => file().and_then(|f| Ok((f, num(&args, 2, "дБ")? as f32))).and_then(|(f, db)| media::volume(&f, db).map(|o| vec![o]).map_err(|e| e.to_string())),
         "crop" => file().and_then(|f| Ok((f, [num(&args, 2, "x")? as f32, num(&args, 3, "y")? as f32, num(&args, 4, "w")? as f32, num(&args, 5, "h")? as f32])))
-            .and_then(|(f, r)| media::crop(&f, r).map(|o| vec![o]).map_err(|e| e.to_string())),
+            .and_then(|(f, r)| media::crop(&f, r, 0, None).map(|o| vec![o]).map_err(|e| e.to_string())),
         _ => {
             let files: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
             if files.is_empty() { Err("не заданы файлы".into()) } else {

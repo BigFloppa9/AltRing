@@ -8,7 +8,8 @@ pub const W: f32 = 760.0;
 const MIN: f64 = 0.1;
 /// 0 - свободно, дальше соотношения сторон
 const RATIOS: [(&str, f32); 5] = [("Свободно", 0.0), ("1:1", 1.0), ("16:9", 16.0 / 9.0), ("9:16", 9.0 / 16.0), ("4:3", 4.0 / 3.0)];
-const TOOLS: [&str; 4] = ["Перо", "Стрелка", "Рамка", "Маркер"];
+/// инструменты «Рисовать»: номер метки и название (4 и 5 - перо подписи PDF)
+const MARK_TOOLS: [(u8, &str); 7] = [(0, "Перо"), (1, "Стрелка"), (2, "Прямоугольник"), (6, "Круг"), (3, "Маркер"), (7, "Текст"), (8, "Скрыть")];
 pub const MARK_COLORS: [[u8; 3]; 6] = [[235, 72, 72], [250, 204, 40], [255, 255, 255], [60, 140, 245], [48, 190, 120], [20, 20, 20]];
 const TRACK: (f32, f32) = (40.0, 680.0);
 
@@ -20,16 +21,21 @@ pub enum Mode { Trim, Crop, Volume, Mark, Play, Sign }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd { Close, Save, Play }
 
-/// пометка: инструмент (0 перо, 1 стрелка, 2 рамка, 3 маркер, 4 тонкое перо подписи), цвет, точки в долях кадра, страница PDF
+/// пометка: инструмент (0 перо, 1 стрелка, 2 прямоугольник, 3 маркер, 4 перо подписи, 5 линия подписи, 6 круг, 7 текст, 8 скрытие мозаикой),
+/// цвет, точки в долях кадра, страница PDF; fill - сплошная заливка, text - надпись, live - надпись набирается сейчас
+#[derive(Clone, Debug, Default)]
+pub struct Mark { pub tool: u8, pub color: [u8; 3], pub pts: Vec<(f32, f32)>, pub page: u16, pub fill: bool, pub text: String, pub live: bool }
+
+/// слово, найденное OCR: рамка в долях кадра, sens - похоже на личные данные
 #[derive(Clone, Debug)]
-pub struct Mark { pub tool: u8, pub color: [u8; 3], pub pts: Vec<(f32, f32)>, pub page: u16 }
+pub struct Wd { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub sens: bool }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Drag { None, Start, End, Scrub, Corner(f32, f32), Shift(f32, f32, [f32; 4]), Vol, Draw }
+pub enum Drag { None, Start, End, Scrub, Corner(f32, f32), Shift(f32, f32, [f32; 4]), Vol, Draw, Words(usize), Pan(f32, f32, f32, f32), Edge(u8) }
 
 /// снимок правок для отмены и возврата
 #[derive(Clone)]
-pub struct Snap { start: f64, end: f64, crop: [f32; 4], ratio: usize, db: f32, marks: Vec<Mark> }
+pub struct Snap { start: f64, end: f64, crop: [f32; 4], ratio: usize, db: f32, marks: Vec<Mark>, rot: u8 }
 
 pub struct Ed {
     pub id: u32, pub file: PathBuf, pub mode: Mode, pub audio: bool,
@@ -55,6 +61,9 @@ pub struct Ed {
     pub video: bool, pub hist: Vec<Snap>, pub undone: Vec<Snap>, pub peaks_abs: Vec<f32>,
     /// запрошенный кадр и признак того, что поток уже занят
     pub want: Option<f64>, pub busy: bool,
+    /// «Рисовать»: заливка фигур, набираемая надпись (номер метки), слова OCR для «Скрыть»
+    /// (ocr: 0 не запрашивалось, 1 идёт, 2 готово, 3 не вышло), выбранные слова, поворот кадра четвертями по часовой
+    pub atrack: usize, pub atracks: usize, pub fill: bool, pub fstyle: Option<usize>, pub dims: (u32, u32), pub zoom: f32, pub pan: (f32, f32), pub editing: Option<usize>, pub words: Vec<Wd>, pub ocr: u8, pub want_ocr: bool, pub wsel: Option<(usize, usize)>, pub rot: u8,
 }
 
 pub fn clock(s: f64) -> String {
@@ -86,13 +95,14 @@ impl Ed {
         Ed { id, file, mode, audio: kind == 2, dur: 0.0, start: 0.0, end: 0.0, pos: 0.0, thumbs: Vec::new(), peaks: Vec::new(), frame: None,
             crop: [0.0, 0.0, 1.0, 1.0], ratio: 0, db: 0.0, marks: Vec::new(), cur: None, tool: if mode == Mode::Sign { 4 } else { 0 }, color: if mode == Mode::Sign { 3 } else { 0 }, page: 0, pages: 1, reload: None, tall: 780.0,
             note: String::new(), drag: Drag::None, sel: 0, playing: false, gen: 0, audio_child: None, clock: None, stop_req: false, resume: false, restart_audio: false, audio_at: None, play_end: 0.0,
-            video: kind == 1, hist: Vec::new(), undone: Vec::new(), peaks_abs: Vec::new(), want: None, busy: false }
+            video: kind == 1, hist: Vec::new(), undone: Vec::new(), peaks_abs: Vec::new(), want: None, busy: false,
+            atrack: 0, atracks: 0, fill: false, fstyle: None, dims: (0, 0), zoom: 1.0, pan: (0.5, 0.5), editing: None, words: Vec::new(), ocr: 0, want_ocr: false, wsel: None, rot: 0 }
     }
 
     pub fn height(&self) -> f32 {
         match (self.mode, self.audio) {
-            (Mode::Crop, _) => if self.video { 548.0 } else { 500.0 },
-            (Mode::Mark, _) => 548.0,
+            (Mode::Crop, _) => if self.video { 592.0 } else { 544.0 },
+            (Mode::Mark, _) => 592.0,
             (Mode::Sign, _) => self.tall,
             (Mode::Volume, _) => 320.0,
             (_, true) => 292.0,
@@ -102,14 +112,16 @@ impl Ed {
     fn btn_y(&self) -> f32 { self.height() - 56.0 }
     fn preview(&self) -> R {
         let h = self.height();
-        (20.0, 52.0, W - 40.0, match self.mode { Mode::Crop => if self.video { h - 168.0 } else { h - 160.0 }, Mode::Mark | Mode::Sign => h - 172.0, _ => 270.0 })
+        (20.0, 52.0, W - 40.0, match self.mode { Mode::Crop => if self.video { h - 212.0 } else { h - 204.0 }, Mode::Mark => h - 216.0, Mode::Sign => h - 172.0, _ => 270.0 })
     }
     fn strip(&self) -> R { if self.audio { (20.0, 60.0, W - 40.0, 140.0) } else { (20.0, 338.0, W - 40.0, 64.0) } }
     /// дорожка времени: у «Кадра» это тонкая полоса под просмотром
     fn track(&self) -> R { if self.mode == Mode::Crop { (92.0, self.btn_y() - 50.0, W - 112.0, 34.0) } else { self.strip() } }
     fn close(&self) -> R { (W - 44.0, 8.0, 28.0, 28.0) }
-    fn undo_btn(&self) -> R { (W - 124.0, 8.0, 28.0, 28.0) }
-    fn redo_btn(&self) -> R { (W - 84.0, 8.0, 28.0, 28.0) }
+    /// шапка, за которую окно можно тащить: кроме кнопок «назад», «вперёд» и крестика
+    pub fn caption(&self, x: f32, y: f32) -> bool { y < 44.0 && x < W - 50.0 && (self.mode == Mode::Play || x > 92.0) }
+    fn undo_btn(&self) -> R { (20.0, 8.0, 28.0, 28.0) }
+    fn redo_btn(&self) -> R { (56.0, 8.0, 28.0, 28.0) }
     fn save(&self) -> R { (W - 170.0, self.btn_y(), 150.0, 36.0) }
     fn cancel(&self) -> R { (W - 300.0, self.btn_y(), 110.0, 36.0) }
     fn play_btn(&self) -> R { if self.mode == Mode::Crop { (20.0, self.btn_y() - 50.0, 56.0, 34.0) } else { (20.0, self.btn_y(), 56.0, 36.0) } }
@@ -119,10 +131,35 @@ impl Ed {
         let y = self.btn_y() - 50.0;
         match i { 0 => (20.0, y, 40.0, 36.0), 1 => (66.0, y, 40.0, 36.0), 2 => (196.0, y, 86.0, 36.0), _ => (286.0, y, 86.0, 36.0) }
     }
-    fn dot(&self, i: usize) -> (f32, f32) { (390.0 + i as f32 * 36.0, self.btn_y() - 32.0) }
+    /// «Рисовать»: семь инструментов и «Заливка»
+    fn mark_chip(&self, i: usize) -> R {
+        const WS: [f32; 8] = [66.0, 82.0, 122.0, 62.0, 76.0, 66.0, 76.0, 104.0];
+        (20.0 + WS[..i].iter().sum::<f32>() + 6.0 * i as f32, self.btn_y() - 50.0, WS[i], 36.0)
+    }
+    /// ряд над размером: поворот и рамка (у «Рисовать» - над рядом инструментов)
+    /// выбор звуковой дорожки (если их больше одной): 1, 2, ... и «все»
+    fn track_chip(&self) -> R {
+        if self.mode == Mode::Crop { (96.0, self.row_y(), 130.0, 28.0) } else { (96.0, self.btn_y(), 150.0, 36.0) }
+    }
+    fn has_track_chip(&self) -> bool { self.atracks > 1 && !self.audio && matches!(self.mode, Mode::Trim | Mode::Play | Mode::Crop) }
+    /// дорожка для предпросмотра звука: «все» слушаются как первая
+    pub fn play_track(&self) -> usize { self.atrack.min(self.atracks.saturating_sub(1)) }
+    /// что сохранять: одна дорожка или все (None)
+    pub fn keep_track(&self) -> Option<usize> { (self.atracks > 1 && self.atrack < self.atracks).then_some(self.atrack) }
+    fn row_y(&self) -> f32 { self.btn_y() - if self.mode == Mode::Crop && !self.video { 58.0 } else { 92.0 } }
+    fn turn_btn(&self, cw: bool) -> R { (20.0 + if cw { 34.0 } else { 0.0 }, self.row_y(), 28.0, 28.0) }
+    /// рамка-подложка есть у фото в «Кадре» и «Рисовать»
+    fn has_frame_row(&self) -> bool { self.mode == Mode::Mark || (self.mode == Mode::Crop && !self.video) }
+    /// кружок рамки: 0 - без рамки, 1..=6 - стили
+    fn fswatch(&self, i: usize) -> (f32, f32) { (if self.mode == Mode::Mark { 100.0 } else { 188.0 } + i as f32 * 32.0, self.row_y() + 14.0) }
+    /// вписанный кадр уменьшается, чтобы вокруг лежала рамка
+    fn fk(&self) -> f32 { if self.fstyle.is_some() && self.has_frame_row() { 1.0 / 1.14 } else { 1.0 } }
+    fn dot(&self, i: usize) -> (f32, f32) {
+        if self.mode == Mode::Mark { (36.0 + i as f32 * 36.0, self.btn_y() + 18.0) } else { (390.0 + i as f32 * 36.0, self.btn_y() - 32.0) }
+    }
     fn slider(&self) -> R { (TRACK.0 - 14.0, 96.0, TRACK.1 + 28.0, 50.0) }
 
-    fn snap(&self) -> Snap { Snap { start: self.start, end: self.end, crop: self.crop, ratio: self.ratio, db: self.db, marks: self.marks.clone() } }
+    fn snap(&self) -> Snap { Snap { start: self.start, end: self.end, crop: self.crop, ratio: self.ratio, db: self.db, marks: self.marks.clone(), rot: self.rot } }
     fn push_hist(&mut self) {
         self.hist.push(self.snap());
         if self.hist.len() > 200 { self.hist.remove(0); }
@@ -131,6 +168,10 @@ impl Ed {
     fn restore(&mut self, s: Snap) {
         (self.start, self.end, self.crop, self.ratio, self.db, self.marks) = (s.start, s.end, s.crop, s.ratio, s.db, s.marks);
         self.cur = None;
+        self.editing = None;
+        self.wsel = None;
+        for _ in 0..(s.rot + 4 - self.rot) % 4 { self.frame = self.frame.as_ref().map(rot_cw); }
+        self.rot = s.rot;
         if self.dur > 0.0 && !self.playing { self.pos = self.pos.clamp(self.start, self.end); self.want = Some(self.pos); }
     }
     pub fn undo(&mut self) { if let Some(prev) = self.hist.pop() { self.undone.push(self.snap()); self.restore(prev); } }
@@ -155,15 +196,117 @@ impl Ed {
     fn frame_rect(&self) -> R {
         let p = self.preview();
         let Some(f) = &self.frame else { return p };
-        let s = (p.2 / f.width() as f32).min(p.3 / f.height() as f32);
+        let (fw, fh) = (f.width() as f32, f.height() as f32);
+        // с рамкой по краям остаётся поле в 7% большей стороны: оно тоже должно поместиться в просмотр
+        let room = if self.fk() < 1.0 { 0.14 * fw.max(fh) } else { 0.0 };
+        let s = (p.2 / (fw + room)).min(p.3 / (fh + room)) * self.zoom;
         let (w, h) = (f.width() as f32 * s, f.height() as f32 * s);
-        (p.0 + (p.2 - w) / 2.0, p.1 + (p.3 - h) / 2.0, w, h)
+        // pan - какая точка кадра (доли) лежит в середине просмотра
+        (p.0 + p.2 / 2.0 - self.pan.0 * w, p.1 + p.3 / 2.0 - self.pan.1 * h, w, h)
     }
+
+    /// видимая часть кадра: сюда рисуют и нажимают (при увеличении кадр шире просмотра)
+    fn canvas(&self) -> R {
+        let (p, f) = (self.preview(), self.frame_rect());
+        let (l, t) = (p.0.max(f.0), p.1.max(f.1));
+        (l, t, ((p.0 + p.2).min(f.0 + f.2) - l).max(0.0), ((p.1 + p.3).min(f.1 + f.3) - t).max(0.0))
+    }
+
+    /// масштаб «Рисовать» и «Подписи»: точка под курсором остаётся на месте
+    fn zoom_at(&mut self, x: f32, y: f32, k: f32) {
+        if !matches!(self.mode, Mode::Mark | Mode::Sign) || self.frame.is_none() { return; }
+        let f = self.frame_rect();
+        let (u, v) = ((x - f.0) / f.2, (y - f.1) / f.3);
+        self.zoom = (self.zoom * k).clamp(1.0, 10.0);
+        if self.zoom < 1.01 { self.zoom = 1.0; self.pan = (0.5, 0.5); return; }
+        let (p, g) = (self.preview(), self.frame_rect());
+        self.pan = (((p.0 + p.2 / 2.0 - x) / g.2 + u).clamp(0.0, 1.0), ((p.1 + p.3 / 2.0 - y) / g.3 + v).clamp(0.0, 1.0));
+    }
+    /// колесо: с Ctrl - масштаб, без него при увеличении - прокрутка (Shift - вбок)
+    pub fn wheel(&mut self, x: f32, y: f32, delta: i32, ctrl: bool, shift: bool) -> bool {
+        if !matches!(self.mode, Mode::Mark | Mode::Sign) { return false; }
+        if ctrl { self.zoom_at(x, y, if delta > 0 { 1.2 } else { 1.0 / 1.2 }); return true; }
+        if self.zoom <= 1.0 { return false; }
+        let g = self.frame_rect();
+        let step = delta as f32 / 120.0 * 70.0;
+        if shift { self.pan.0 = (self.pan.0 - step / g.2).clamp(0.0, 1.0); } else { self.pan.1 = (self.pan.1 - step / g.3).clamp(0.0, 1.0); }
+        true
+    }
+    /// перетаскивание кадра средней кнопкой мыши
+    pub fn pan_start(&mut self, x: f32, y: f32) { if self.zoom > 1.0 && matches!(self.mode, Mode::Mark | Mode::Sign) { self.drag = Drag::Pan(x, y, self.pan.0, self.pan.1); } }
 
     pub fn set_frame(&mut self, map: Pixmap) {
         let first = self.frame.is_none();
+        // кадры видео приходят в исходном положении: поворот «Кадра» применяется к каждому
+        let map = (0..self.rot).fold(map, |m, _| rot_cw(&m));
         self.frame = Some(map);
         if first && self.mode == Mode::Crop { self.crop = [0.0, 0.0, 1.0, 1.0]; }
+    }
+
+    /// поворот кадра на четверть оборота; рамка снова на весь кадр
+    fn turn(&mut self, cw: bool) {
+        if self.frame.is_none() { return; }
+        self.push_hist();
+        self.frame = self.frame.as_ref().map(|m| if cw { rot_cw(m) } else { rot_cw(&rot_cw(&rot_cw(m))) });
+        self.rot = (self.rot + if cw { 1 } else { 3 }) % 4;
+        self.crop = [0.0, 0.0, 1.0, 1.0];
+        self.ratio = 0;
+    }
+
+    fn edit_mark(&mut self) -> Option<&mut Mark> { self.editing.and_then(|i| self.marks.get_mut(i)) }
+    /// символ с клавиатуры в набираемую надпись
+    pub fn typed(&mut self, c: char) -> bool {
+        match self.edit_mark() { Some(m) if !c.is_control() && m.text.chars().count() < 200 => { m.text.push(c); true } _ => false }
+    }
+    /// конец набора: пустая надпись пропадает вместе со шагом отмены
+    fn end_text(&mut self) {
+        if let Some(i) = self.editing.take() {
+            if self.marks.get(i).is_some_and(|m| m.text.trim().is_empty()) { self.marks.remove(i); self.hist.pop(); }
+            else if let Some(m) = self.marks.get_mut(i) { m.live = false; }
+        }
+    }
+
+    /// слово OCR под точкой (доли кадра)
+    fn word_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.words.iter().position(|w| { let pad = w.h * 0.15; p.0 >= w.x - pad && p.0 <= w.x + w.w + pad && p.1 >= w.y - pad && p.1 <= w.y + w.h + pad })
+    }
+    /// слова OCR и пометки личных данных
+    pub fn set_words(&mut self, lines: Vec<Vec<crate::privacy::Word>>, iw: f32, ih: f32) {
+        let flags = crate::privacy::flags(&lines);
+        self.words.clear();
+        for (line, f) in lines.iter().zip(flags) {
+            for (w, sens) in line.iter().zip(f) { self.words.push(Wd { x: w.x / iw, y: w.y / ih, w: w.w / iw, h: w.h / ih, sens }); }
+        }
+        self.ocr = if self.words.is_empty() { 3 } else { 2 };
+    }
+    /// слова a..=b закрываются мозаикой, по одной рамке на строку; одиночный щелчок по закрытому слову открывает его
+    fn hide_words(&mut self, a: usize, b: usize) {
+        let center = |w: &Wd| (w.x + w.w / 2.0, w.y + w.h / 2.0);
+        let covers = |m: &Mark, c: (f32, f32)| m.tool == 8 && m.pts.len() >= 2 && {
+            let (p, q) = (m.pts[0], m.pts[m.pts.len() - 1]);
+            c.0 >= p.0.min(q.0) && c.0 <= p.0.max(q.0) && c.1 >= p.1.min(q.1) && c.1 <= p.1.max(q.1)
+        };
+        if a == b {
+            let c = center(&self.words[a]);
+            if self.marks.iter().any(|m| covers(m, c)) {
+                self.push_hist();
+                self.marks.retain(|m| !covers(m, c));
+                return;
+            }
+        }
+        let mut rects: Vec<[f32; 4]> = Vec::new();
+        let mut last: Option<&Wd> = None;
+        for w in &self.words[a..=b] {
+            let pad = w.h * 0.2;
+            let r = [w.x - pad, w.y - pad, w.x + w.w + pad, w.y + w.h + pad];
+            match (rects.last_mut(), last) {
+                (Some(cur), Some(prev)) if (w.y - prev.y).abs() < prev.h * 0.6 => { cur[0] = cur[0].min(r[0]); cur[1] = cur[1].min(r[1]); cur[2] = cur[2].max(r[2]); cur[3] = cur[3].max(r[3]); }
+                _ => rects.push(r),
+            }
+            last = Some(w);
+        }
+        self.push_hist();
+        for r in rects { self.marks.push(Mark { tool: 8, pts: vec![(r[0].max(0.0), r[1].max(0.0)), (r[2].min(1.0), r[3].min(1.0))], ..Default::default() }); }
     }
 
     fn set_ratio(&mut self, i: usize) {
@@ -174,6 +317,16 @@ impl Ed {
             let (w, h) = if a >= r { (r / a, 1.0) } else { (1.0, a / r) };
             self.crop = [(1.0 - w) / 2.0, (1.0 - h) / 2.0, w, h];
         }
+    }
+
+    /// сторона рамки под точкой: 0 левая, 1 верхняя, 2 правая, 3 нижняя
+    fn edge_at(&self, x: f32, y: f32) -> Option<u8> {
+        let (l, t, w, h) = self.crop_px();
+        let (r, b, tol) = (l + w, t + h, 9.0);
+        let within_x = x >= l - tol && x <= r + tol;
+        let within_y = y >= t - tol && y <= b + tol;
+        [((x - l).abs(), within_y, 0u8), ((y - t).abs(), within_x, 1), ((x - r).abs(), within_y, 2), ((y - b).abs(), within_x, 3)]
+            .into_iter().filter(|(d, ok, _)| *ok && *d <= tol).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, _, side)| side)
     }
 
     pub fn crop_px(&self) -> R {
@@ -194,12 +347,28 @@ impl Ed {
     }
 
     pub fn down(&mut self, x: f32, y: f32) -> Option<Cmd> {
+        // щелчок вне места набора заканчивает надпись
+        if self.editing.is_some() && !(self.mode == Mode::Mark && self.tool == 7 && inside(self.canvas(), x, y)) { self.end_text(); }
         if inside(self.close(), x, y) { return Some(Cmd::Close); }
         if self.mode != Mode::Play {
             if inside(self.cancel(), x, y) { return Some(Cmd::Close); }
             if inside(self.save(), x, y) { return self.can_save().then_some(Cmd::Save); }
             if inside(self.undo_btn(), x, y) { self.undo(); return None; }
             if inside(self.redo_btn(), x, y) { self.redo(); return None; }
+            if self.mode == Mode::Crop {
+                for cw in [false, true] { if inside(self.turn_btn(cw), x, y) { self.turn(cw); return None; } }
+            }
+            if self.has_track_chip() && inside(self.track_chip(), x, y) {
+                self.atrack = (self.atrack + 1) % (self.atracks + 1);
+                if self.playing { self.restart_audio = true; }
+                return None;
+            }
+            if self.has_frame_row() && self.frame.is_some() {
+                for i in 0..=6 {
+                    let (cx, cy) = self.fswatch(i);
+                    if (x - cx).hypot(y - cy) <= 15.0 { self.fstyle = if i == 0 || self.fstyle == Some(i - 1) { None } else { Some(i - 1) }; return None; }
+                }
+            }
         }
         match self.mode {
             Mode::Trim | Mode::Play => {
@@ -229,8 +398,12 @@ impl Ed {
                     let corners = [((l, t), (c[0] + c[2], c[1] + c[3])), ((r, t), (c[0], c[1] + c[3])), ((r, b), (c[0], c[1])), ((l, b), (c[0] + c[2], c[1]))];
                     self.drag = match corners.iter().find(|((cx, cy), _)| (x - cx).hypot(y - cy) <= 16.0) {
                         Some((_, anchor)) => Drag::Corner(anchor.0, anchor.1),
-                        None if inside((l, t, w, h), x, y) => Drag::Shift(x, y, c),
-                        None => Drag::None,
+                        // сторона: двигается она одна, пропорция становится свободной
+                        None => match self.edge_at(x, y) {
+                            Some(side) => { self.ratio = 0; Drag::Edge(side) }
+                            None if inside((l, t, w, h), x, y) => Drag::Shift(x, y, c),
+                            None => Drag::None,
+                        },
                     };
                     if !matches!(self.drag, Drag::None) { self.push_hist(); }
                 }
@@ -251,17 +424,41 @@ impl Ed {
                 // перо: свободное рисование (4) или прямая линия (5)
                 for i in 2..4 { if inside(self.sign_chip(i), x, y) { self.tool = i + 2; return None; } }
                 for i in 0..MARK_COLORS.len() { let (cx, cy) = self.dot(i); if (x - cx).hypot(y - cy) <= 15.0 { self.color = i; return None; } }
-                if self.frame.is_some() && inside(self.frame_rect(), x, y) {
-                    self.cur = Some(Mark { tool: self.tool as u8, color: MARK_COLORS[self.color], pts: vec![self.norm(x, y)], page: self.page as u16 });
+                if self.frame.is_some() && inside(self.canvas(), x, y) {
+                    self.cur = Some(Mark { tool: self.tool as u8, color: MARK_COLORS[self.color], pts: vec![self.norm(x, y)], page: self.page as u16, ..Default::default() });
                     self.drag = Drag::Draw;
                 }
             }
             Mode::Mark => {
-                for i in 0..TOOLS.len() { if inside(self.chip(i), x, y) { self.tool = i; return None; } }
+                for (i, (id, _)) in MARK_TOOLS.iter().enumerate() {
+                    if inside(self.mark_chip(i), x, y) {
+                        self.tool = *id as usize;
+                        // «Скрыть»: слова ищутся один раз при первом выборе
+                        if *id == 8 && self.ocr == 0 { self.ocr = 1; self.want_ocr = true; }
+                        return None;
+                    }
+                }
+                if matches!(self.tool, 2 | 6) && inside(self.mark_chip(7), x, y) { self.fill = !self.fill; return None; }
                 for i in 0..MARK_COLORS.len() { let (cx, cy) = self.dot(i); if (x - cx).hypot(y - cy) <= 15.0 { self.color = i; return None; } }
-                if self.frame.is_some() && inside(self.frame_rect(), x, y) {
-                    self.cur = Some(Mark { tool: self.tool as u8, color: MARK_COLORS[self.color], pts: vec![self.norm(x, y)], page: 0 });
-                    self.drag = Drag::Draw;
+                if self.frame.is_some() && inside(self.canvas(), x, y) {
+                    let p = self.norm(x, y);
+                    let color = MARK_COLORS[self.color];
+                    match self.tool {
+                        7 => {
+                            self.end_text();
+                            self.push_hist();
+                            self.marks.push(Mark { tool: 7, color, pts: vec![p], live: true, ..Default::default() });
+                            self.editing = Some(self.marks.len() - 1);
+                        }
+                        8 => match self.word_at(p) {
+                            Some(i) => { self.drag = Drag::Words(i); self.wsel = Some((i, i)); }
+                            None => { self.cur = Some(Mark { tool: 8, pts: vec![p], ..Default::default() }); self.drag = Drag::Draw; }
+                        },
+                        t => {
+                            self.cur = Some(Mark { tool: t as u8, color, pts: vec![p], fill: self.fill && matches!(t, 2 | 6), ..Default::default() });
+                            self.drag = Drag::Draw;
+                        }
+                    }
                 }
             }
         }
@@ -281,6 +478,14 @@ impl Ed {
                 self.crop = resize((ax, ay), m, (r > 0.0).then_some(r), self.aspect());
                 true
             }
+            Drag::Edge(side) => {
+                let m = self.norm(x, y);
+                let c = self.crop;
+                let (mut l, mut t, mut r, mut b) = (c[0], c[1], c[0] + c[2], c[1] + c[3]);
+                match side { 0 => l = m.0.min(r - 0.02), 1 => t = m.1.min(b - 0.02), 2 => r = m.0.max(l + 0.02), _ => b = m.1.max(t + 0.02) }
+                self.crop = [l, t, r - l, b - t];
+                true
+            }
             Drag::Shift(x0, y0, c) => {
                 let f = self.frame_rect();
                 let (dx, dy) = ((x - x0) / f.2, (y - y0) / f.3);
@@ -292,6 +497,15 @@ impl Ed {
                 let old = self.db;
                 self.db = (v * 2.0).round() / 2.0;
                 if self.playing && (self.db - old).abs() > 0.01 { self.restart_audio = true; }
+                true
+            }
+            Drag::Pan(x0, y0, px, py) => {
+                let g = self.frame_rect();
+                self.pan = ((px - (x - x0) / g.2).clamp(0.0, 1.0), (py - (y - y0) / g.3).clamp(0.0, 1.0));
+                true
+            }
+            Drag::Words(from) => {
+                if let Some(j) = self.word_at(self.norm(x, y)) { self.wsel = Some((from.min(j), from.max(j))); }
                 true
             }
             Drag::Draw => {
@@ -306,6 +520,7 @@ impl Ed {
     }
 
     pub fn up(&mut self) {
+        if let (Drag::Words(_), Some((a, b))) = (self.drag, self.wsel.take()) { self.hide_words(a, b); }
         if let (Drag::Draw, Some(mut m)) = (self.drag, self.cur.take()) {
             // одиночный клик пером оставляет точку, стрелка и рамка без движения не создаются
             if m.pts.len() == 1 && matches!(m.tool, 0 | 4) { let p = m.pts[0]; m.pts.push(p); }
@@ -315,6 +530,25 @@ impl Ed {
     }
 
     pub fn key(&mut self, vk: u16, shift: bool, ctrl: bool) -> Option<Cmd> {
+        // Ctrl и плюс, минус, 0: масштаб «Рисовать» и «Подписи»
+        if ctrl && !shift || ctrl && vk == 0xBB {
+            let p = self.preview();
+            let (cx, cy) = (p.0 + p.2 / 2.0, p.1 + p.3 / 2.0);
+            match vk {
+                0xBB | 0x6B => { self.zoom_at(cx, cy, 1.25); return None; }
+                0xBD | 0x6D => { self.zoom_at(cx, cy, 0.8); return None; }
+                0x30 | 0x60 => { self.zoom = 1.0; self.pan = (0.5, 0.5); return None; }
+                _ => {}
+            }
+        }
+        // пока набирается надпись: Enter и Esc заканчивают набор, Backspace стирает
+        if self.editing.is_some() && !ctrl {
+            match vk {
+                0x0D | 0x1B => { self.end_text(); return None; }
+                0x08 => { if let Some(m) = self.edit_mark() { m.text.pop(); } return None; }
+                _ => {}
+            }
+        }
         match vk {
             0x1B => Some(Cmd::Close),
             0x0D => self.can_save().then_some(Cmd::Save),
@@ -354,7 +588,7 @@ impl Ed {
         stroke(&mut map, rrect(0.5, 0.5, W - 1.0, h as f32 - 1.0, 14.0), paint(ink[0], ink[1], ink[2], 46), 1.2);
         let name = self.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let label = match self.mode { Mode::Trim => "Обрезать", Mode::Crop => "Кадр", Mode::Volume => "Громкость", Mode::Mark => "Рисовать", Mode::Play => "Плеер", Mode::Sign => "Подпись" };
-        text_at(&mut map, font, &format!("{} · {}", t(label), name), 20.0, 22.0, 15.0, ink, 640.0, false);
+        text_at(&mut map, font, &format!("{} · {}", t(label), name), if self.mode == Mode::Play { 20.0 } else { 104.0 }, 22.0, 15.0, ink, 560.0, false);
         let c = self.close();
         let mut cross = PathBuilder::new();
         cross.move_to(c.0 + 8.0, c.1 + 8.0); cross.line_to(c.0 + 20.0, c.1 + 20.0);
@@ -382,6 +616,10 @@ impl Ed {
             button(&mut map, self.cancel(), &t("Отмена"), false, false);
             curved(&mut map, self.undo_btn(), false, !self.hist.is_empty(), ink);
             curved(&mut map, self.redo_btn(), true, !self.undone.is_empty(), ink);
+        }
+        if self.has_track_chip() {
+            let label = if self.atrack < self.atracks { format!("{} {}/{}", t("Звук"), self.atrack + 1, self.atracks) } else { format!("{}: {}", t("Звук"), t("все")) };
+            button(&mut map, self.track_chip(), &label, false, false);
         }
 
         let p = self.preview();
@@ -411,10 +649,11 @@ impl Ed {
             }
             Mode::Crop => {
                 fill(&mut map, rrect(p.0, p.1, p.2, p.3, 10.0), paint(0, 0, 0, 120));
+                if self.frame.is_some() { self.draw_backdrop(&mut map, self.frame_rect()); }
                 self.draw_frame(&mut map, p);
                 if self.frame.is_none() { loading(&mut map, p); } else { self.draw_crop(&mut map, accent); }
                 if self.frame.is_some() {
-                    let size = format!("{:.0}% × {:.0}%", self.crop[2] * 100.0, self.crop[3] * 100.0);
+                    let size = self.size_label();
                     if self.video { text_at(&mut map, font, &size, p.0 + p.2 - 110.0, p.1 + 16.0, 12.0, [255, 255, 255, 210], 100.0, false); }
                     else { text_at(&mut map, font, &size, 20.0, info_y, 13.0, soft(170), 400.0, false); }
                 }
@@ -425,9 +664,11 @@ impl Ed {
                     fill(&mut map, rrect(t.0, t.1 + t.3 / 2.0 - 3.0, t.2, 6.0, 3.0), paint(ink[0], ink[1], ink[2], 50));
                     let x = self.tx(self.pos.clamp(0.0, self.dur));
                     fill(&mut map, rrect(t.0, t.1 + t.3 / 2.0 - 3.0, (x - t.0).max(0.0), 6.0, 3.0), paint(accent.0, accent.1, accent.2, 255));
-                    for (w, a, c) in [(5.0, 90u8, 0u8), (2.0, 255, 255)] { if let Some(r) = Rect::from_xywh(x - w / 2.0, t.1 + 2.0, w, t.3 - 4.0) { fillr(&mut map, r, &paint(c, c, c, a), None); } }
+                    for (w, a, c) in [(3.0, 90u8, 0u8), (1.5, 255, 255)] { if let Some(r) = Rect::from_xywh(x - w / 2.0, t.1 + 2.0, w, t.3 - 4.0) { fillr(&mut map, r, &paint(c, c, c, a), None); } }
                 }
                 for (i, (label, _)) in RATIOS.iter().enumerate() { button(&mut map, self.chip(i), &t(label), self.ratio == i, false); }
+                for cw in [false, true] { turn_icon(&mut map, self.turn_btn(cw), cw, self.frame.is_some(), ink); }
+                self.draw_fswatches(&mut map, font, ink, accent);
             }
             Mode::Volume => {
                 let sign = if self.db > 0.0 { "+" } else { "" };
@@ -468,13 +709,24 @@ impl Ed {
             }
             Mode::Mark | Mode::Sign => {
                 fill(&mut map, rrect(p.0, p.1, p.2, p.3, 10.0), paint(0, 0, 0, 120));
-                self.draw_frame(&mut map, p);
                 if self.frame.is_none() { loading(&mut map, p); }
-                else {
-                    let mask = clip(&map, rrect(p.0, p.1, p.2, p.3, 10.0));
+                else if let Some(mut layer) = Pixmap::new(p.2 as u32, p.3 as u32) {
+                    // просмотр рисуется на своём слое: при увеличении всё лишнее обрезается по краям просмотра
+                    let fr = self.frame_rect();
+                    let local = (fr.0 - p.0, fr.1 - p.1, fr.2, fr.3);
+                    self.draw_backdrop(&mut layer, local);
+                    if let Some(img) = &self.frame {
+                        let mask = if self.fstyle.is_some() { clip(&layer, rrect(local.0, local.1, local.2, local.3, (local.2.min(local.3) * 0.035).clamp(4.0, 40.0))) } else { None };
+                        let s = local.2 / img.width() as f32;
+                        layer.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() }, Transform::from_row(s, 0.0, 0.0, s, local.0, local.1), mask.as_ref());
+                    }
                     let all: Vec<&Mark> = self.marks.iter().chain(self.cur.iter()).filter(|m| m.page as usize == self.page).collect();
-                    draw_marks(&mut map, &all, self.frame_rect(), mask.as_ref());
+                    draw_marks(&mut layer, &all, local, None, Some(font));
+                    if self.mode == Mode::Mark && self.tool == 8 { self.draw_words(&mut layer, accent, local); }
+                    let mask = clip(&map, rrect(p.0, p.1, p.2, p.3, 10.0));
+                    map.draw_pixmap(p.0 as i32, p.1 as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask.as_ref());
                 }
+                if self.zoom > 1.0 { text_at(&mut map, font, &format!("{:.0}%", self.zoom * 100.0), p.0 + p.2 - 60.0, p.1 + 16.0, 12.0, [255, 255, 255, 220], 54.0, false); }
                 if self.mode == Mode::Sign {
                     button(&mut map, self.sign_chip(0), "‹", false, false);
                     button(&mut map, self.sign_chip(1), "›", false, false);
@@ -483,7 +735,30 @@ impl Ed {
                     button(&mut map, self.sign_chip(3), &t("Линия"), self.tool == 5, false);
                     if !self.note.is_empty() { text_at(&mut map, font, &self.note, 20.0, p.1 + 8.0, 12.0, [232, 84, 76, 230], 600.0, false); }
                 } else {
-                    for (i, label) in TOOLS.iter().enumerate() { button(&mut map, self.chip(i), &t(label), self.tool == i, false); }
+                    for (i, (id, label)) in MARK_TOOLS.iter().enumerate() { button(&mut map, self.mark_chip(i), &t(label), self.tool == *id as usize, false); }
+                    if matches!(self.tool, 2 | 6) {
+                        // заливка относится к выбранной фигуре: флажок, а не отдельный инструмент
+                        let r = self.mark_chip(7);
+                        fill(&mut map, rrect(r.0, r.1, r.2, r.3, 10.0), paint(ink[0], ink[1], ink[2], 14));
+                        let (bx, by) = (r.0 + 12.0, r.1 + r.3 / 2.0 - 8.0);
+                        if self.fill { fill(&mut map, rrect(bx, by, 16.0, 16.0, 4.0), paint(accent.0, accent.1, accent.2, 255)); }
+                        else { stroke(&mut map, rrect(bx + 0.8, by + 0.8, 14.4, 14.4, 4.0), paint(ink[0], ink[1], ink[2], 150), 1.6); }
+                        if self.fill {
+                            let mut c = PathBuilder::new();
+                            c.move_to(bx + 3.5, by + 8.5); c.line_to(bx + 7.0, by + 12.0); c.line_to(bx + 12.5, by + 4.5);
+                            if let Some(p) = c.finish() { map.stroke_path(&p, &paint(24, 14, 4, 255), &Stroke { width: 2.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() }, Transform::identity(), None); }
+                        }
+                        text_at(&mut map, font, &t("Заливка"), r.0 + 36.0, r.1 + r.3 / 2.0, 14.0, ink, r.2 - 40.0, false);
+                    }
+                    self.draw_fswatches(&mut map, font, ink, accent);
+                    let hint = match (self.tool, self.ocr) {
+                        (7, _) => t("Клик и Enter").to_string(),
+                        (8, 1) => format!("{}…", t("Поиск текста")),
+                        (8, 3) => t("Текст не найден: рамкой").to_string(),
+                        (8, _) => t("Слова: клик или протяжка").to_string(),
+                        _ => String::new(),
+                    };
+                    if !hint.is_empty() { text_at(&mut map, font, &hint, 244.0, self.btn_y() + 18.0, 12.0, soft(150), 206.0, false); }
                 }
                 for (i, c) in MARK_COLORS.iter().enumerate() {
                     let (cx, cy) = self.dot(i);
@@ -498,6 +773,67 @@ impl Ed {
         // почти невидимые пиксели: окно ловит мышь на всей площади
         for px in map.pixels_mut() { if px.alpha() == 0 { *px = PremultipliedColorU8::from_rgba(0, 0, 0, 1).expect("alpha"); } }
         map
+    }
+
+    /// размер результата в пикселях («1920 × 1080»); пока размер файла неизвестен - в процентах
+    fn size_label(&self) -> String {
+        if self.dims.0 == 0 { return format!("{:.0}% × {:.0}%", self.crop[2] * 100.0, self.crop[3] * 100.0); }
+        let (dw, dh) = if self.rot % 2 == 1 { (self.dims.1, self.dims.0) } else { self.dims };
+        format!("{} × {}", (self.crop[2] * dw as f32).round().max(1.0), (self.crop[3] * dh as f32).round().max(1.0))
+    }
+
+    /// градиентная подложка под кадром (рамка, которая ляжет на результат)
+    fn draw_backdrop(&self, map: &mut Pixmap, fr: R) {
+        let Some(i) = self.fstyle.filter(|_| self.has_frame_row()) else { return };
+        let (c1, c2) = crate::media::FRAMES[i.min(5)];
+        let pad = fr.2.max(fr.3) * 0.07;
+        let (x, y, w, h) = (fr.0 - pad, fr.1 - pad, fr.2 + 2.0 * pad, fr.3 + 2.0 * pad);
+        let mut bg = Paint::default();
+        bg.anti_alias = true;
+        if let Some(sh) = LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x + w, y + h),
+            vec![GradientStop::new(0.0, Color::from_rgba8(c1[0], c1[1], c1[2], 255)), GradientStop::new(1.0, Color::from_rgba8(c2[0], c2[1], c2[2], 255))], SpreadMode::Pad, Transform::identity()) {
+            bg.shader = sh;
+            if let Some(path) = rrect(x, y, w, h, 10.0) { map.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), None); }
+        }
+    }
+
+    /// ряд выбора рамки: «без рамки» и шесть стилей
+    fn draw_fswatches(&self, map: &mut Pixmap, font: &FontVec, ink: [u8; 4], accent: (u8, u8, u8)) {
+        if !self.has_frame_row() || self.frame.is_none() { return; }
+        let lx = if self.mode == Mode::Mark { 20.0 } else { 104.0 };
+        text_at(map, font, &t("Рамка"), lx, self.row_y() + 14.0, 14.0, [ink[0], ink[1], ink[2], 200], 70.0, false);
+        for i in 0..=6 {
+            let (cx, cy) = self.fswatch(i);
+            let Some(circle) = PathBuilder::from_circle(cx, cy, 11.0) else { continue };
+            if i == 0 {
+                map.fill_path(&circle, &paint(ink[0], ink[1], ink[2], 24), FillRule::Winding, Transform::identity(), None);
+                let mut slash = PathBuilder::new();
+                slash.move_to(cx - 6.0, cy + 6.0); slash.line_to(cx + 6.0, cy - 6.0);
+                if let Some(p) = slash.finish() { map.stroke_path(&p, &paint(ink[0], ink[1], ink[2], 150), &Stroke { width: 1.6, line_cap: LineCap::Round, ..Stroke::default() }, Transform::identity(), None); }
+            } else {
+                let (c1, c2) = crate::media::FRAMES[i - 1];
+                let mut p = Paint::default();
+                p.anti_alias = true;
+                if let Some(sh) = LinearGradient::new(Point::from_xy(cx - 11.0, cy - 11.0), Point::from_xy(cx + 11.0, cy + 11.0),
+                    vec![GradientStop::new(0.0, Color::from_rgba8(c1[0], c1[1], c1[2], 255)), GradientStop::new(1.0, Color::from_rgba8(c2[0], c2[1], c2[2], 255))], SpreadMode::Pad, Transform::identity()) { p.shader = sh; }
+                map.fill_path(&circle, &p, FillRule::Winding, Transform::identity(), None);
+            }
+            let on = self.fstyle.map_or(0, |v| v + 1) == i;
+            map.stroke_path(&circle, &if on { paint(accent.0, accent.1, accent.2, 255) } else { paint(ink[0], ink[1], ink[2], 70) }, &Stroke { width: if on { 3.0 } else { 1.2 }, ..Stroke::default() }, Transform::identity(), None);
+        }
+    }
+
+    /// «Скрыть»: найденные слова; личные данные подсвечены, выбранные протяжкой закрашены
+    fn draw_words(&self, map: &mut Pixmap, accent: (u8, u8, u8), f: R) {
+        for (i, w) in self.words.iter().enumerate() {
+            let r = (f.0 + w.x * f.2, f.1 + w.y * f.3, w.w * f.2, w.h * f.3);
+            let picked = self.wsel.is_some_and(|(a, b)| i >= a && i <= b);
+            if picked { fill(map, rrect(r.0, r.1, r.2, r.3, 3.0), paint(accent.0, accent.1, accent.2, 120)); }
+            else if w.sens {
+                fill(map, rrect(r.0, r.1, r.2, r.3, 3.0), paint(accent.0, accent.1, accent.2, 55));
+                stroke(map, rrect(r.0, r.1, r.2, r.3, 3.0), paint(accent.0, accent.1, accent.2, 220), 1.8);
+            } else { stroke(map, rrect(r.0, r.1, r.2, r.3, 3.0), paint(255, 255, 255, 70), 1.0); }
+        }
     }
 
     fn draw_frame(&self, map: &mut Pixmap, p: R) {
@@ -520,12 +856,21 @@ impl Ed {
             grid.move_to(l + w * k, t); grid.line_to(l + w * k, t + h);
             grid.move_to(l, t + h * k); grid.line_to(l + w, t + h * k);
         }
-        if let Some(p) = grid.finish() { map.stroke_path(&p, &paint(255, 255, 255, 70), &Stroke { width: 1.2, ..Stroke::default() }, Transform::identity(), None); }
-        if let Some(rect) = Rect::from_xywh(l, t, w, h) { map.stroke_path(&PathBuilder::from_rect(rect), &paint(255, 255, 255, 235), &Stroke { width: 2.0, ..Stroke::default() }, Transform::identity(), None); }
+        if let Some(p) = grid.finish() { map.stroke_path(&p, &paint(255, 255, 255, 60), &Stroke { width: 0.8, ..Stroke::default() }, Transform::identity(), None); }
+        // тонкая граница: край кадра виден точно
+        if let Some(rect) = Rect::from_xywh(l, t, w, h) { map.stroke_path(&PathBuilder::from_rect(rect), &paint(255, 255, 255, 235), &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None); }
+        // стороны: короткие планки посередине, у каждой своя
+        for (cx, cy, horizontal) in [(l + w / 2.0, t, true), (l + w / 2.0, t + h, true), (l, t + h / 2.0, false), (l + w, t + h / 2.0, false)] {
+            let (bw, bh) = if horizontal { (24.0, 5.0) } else { (5.0, 24.0) };
+            if let Some(path) = rrect(cx - bw / 2.0, cy - bh / 2.0, bw, bh, 2.5) {
+                map.fill_path(&path, &paint(accent.0, accent.1, accent.2, 255), FillRule::Winding, Transform::identity(), None);
+                map.stroke_path(&path, &paint(255, 255, 255, 255), &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None);
+            }
+        }
         for (cx, cy) in [(l, t), (l + w, t), (l + w, t + h), (l, t + h)] {
-            if let Some(c) = PathBuilder::from_circle(cx, cy, 7.0) {
+            if let Some(c) = PathBuilder::from_circle(cx, cy, 5.5) {
                 map.fill_path(&c, &paint(accent.0, accent.1, accent.2, 255), FillRule::Winding, Transform::identity(), None);
-                map.stroke_path(&c, &paint(255, 255, 255, 255), &Stroke { width: 2.0, ..Stroke::default() }, Transform::identity(), None);
+                map.stroke_path(&c, &paint(255, 255, 255, 255), &Stroke { width: 1.4, ..Stroke::default() }, Transform::identity(), None);
             }
         }
     }
@@ -567,29 +912,52 @@ impl Ed {
         }
         let acc = paint(accent.0, accent.1, accent.2, 255);
         let trim = self.mode == Mode::Trim;
-        if trim { for y in [s.1, s.1 + s.3 - 3.0] { if let Some(r) = Rect::from_xywh(a, y, (b - a).max(1.0), 3.0) { fillr(map, r, &acc, None); } } }
+        if trim { for y in [s.1, s.1 + s.3 - 2.0] { if let Some(r) = Rect::from_xywh(a, y, (b - a).max(1.0), 2.0) { fillr(map, r, &acc, None); } } }
         if trim { for x in [a, b] {
-            fill(map, rrect(x - 6.0, s.1 - 5.0, 12.0, s.3 + 10.0, 4.0), paint(accent.0, accent.1, accent.2, 255));
-            if let Some(r) = Rect::from_xywh(x - 1.0, s.1 + s.3 / 2.0 - 9.0, 2.0, 18.0) { fillr(map, r, &paint(24, 14, 4, 200), None); }
+            fill(map, rrect(x - 3.0, s.1 - 4.0, 6.0, s.3 + 8.0, 2.5), paint(accent.0, accent.1, accent.2, 255));
         } }
         // момент, который сейчас виден в просмотре: белая линия поверх всего
         let px = self.tx(self.pos.clamp(0.0, self.dur));
-        for (w, a) in [(5.0, 90), (2.0, 255)] {
+        for (w, a) in [(3.0, 90), (1.5, 255)] {
             if let Some(r) = Rect::from_xywh(px - w / 2.0, s.1 - 7.0, w, s.3 + 14.0) { fillr(map, r, &paint(if a == 90 { 0 } else { 255 }, if a == 90 { 0 } else { 255 }, if a == 90 { 0 } else { 255 }, a), None); }
         }
     }
 }
 
 /// пометки поверх прямоугольника r (доли кадра -> пиксели); толщина зависит от ширины кадра
-pub fn draw_marks(map: &mut Pixmap, marks: &[&Mark], r: R, mask: Option<&Mask>) {
+pub fn draw_marks(map: &mut Pixmap, marks: &[&Mark], r: R, mask: Option<&Mask>, font: Option<&FontVec>) {
     for m in marks {
         let pt = |p: &(f32, f32)| (r.0 + p.0 * r.2, r.1 + p.1 * r.3);
+        match m.tool {
+            8 => {
+                if let (Some(a), Some(c)) = (m.pts.first(), m.pts.last()) { let (a, c) = (pt(a), pt(c)); mosaic(map, a, c, r.2 / 220.0); }
+                continue;
+            }
+            7 => {
+                if let (Some(f), Some(p)) = (font, m.pts.first()) {
+                    let (x, y) = pt(p);
+                    let px = (r.2 * 0.032).max(12.0);
+                    let shown = if m.live { format!("{}|", m.text) } else { m.text.clone() };
+                    let max = (r.0 + r.2 - x).max(40.0);
+                    // тонкая тень другого тона, чтобы надпись читалась на любом фоне
+                    let light = (m.color[0] as u32 * 3 + m.color[1] as u32 * 6 + m.color[2] as u32) / 10 > 140;
+                    let sh = (px * 0.05).max(1.0);
+                    let shade = if light { 0 } else { 255 };
+                    text_at(map, f, &shown, x + sh, y + sh, px, [shade, shade, shade, 140], max, false);
+                    text_at(map, f, &shown, x, y, px, [m.color[0], m.color[1], m.color[2], 255], max, false);
+                }
+                continue;
+            }
+            _ => {}
+        }
         let mut b = PathBuilder::new();
         let (width, alpha, cap) = match m.tool { 3 => (r.2 * 0.026, 110, LineCap::Butt), 4 | 5 => (r.2 * crate::pdfsign::PEN, 255, LineCap::Round), 1 => (r.2 * 0.006, 255, LineCap::Round), _ => (r.2 * 0.005, 255, LineCap::Round) };
         match m.tool {
-            2 => if let (Some(a), Some(c)) = (m.pts.first(), m.pts.last()) {
+            2 | 6 => if let (Some(a), Some(c)) = (m.pts.first(), m.pts.last()) {
                 let (a, c) = (pt(a), pt(c));
-                if let Some(rect) = Rect::from_ltrb(a.0.min(c.0), a.1.min(c.1), a.0.max(c.0).max(a.0.min(c.0) + 1.0), a.1.max(c.1).max(a.1.min(c.1) + 1.0)) { b.push_rect(rect); }
+                if let Some(rect) = Rect::from_ltrb(a.0.min(c.0), a.1.min(c.1), a.0.max(c.0).max(a.0.min(c.0) + 1.0), a.1.max(c.1).max(a.1.min(c.1) + 1.0)) {
+                    if m.tool == 6 { b.push_oval(rect); } else { b.push_rect(rect); }
+                }
             },
             1 => if let (Some(a), Some(c)) = (m.pts.first(), m.pts.last()) {
                 let (a, c) = (pt(a), pt(c));
@@ -601,9 +969,71 @@ pub fn draw_marks(map: &mut Pixmap, marks: &[&Mark], r: R, mask: Option<&Mask>) 
             _ => for (i, p) in m.pts.iter().enumerate() { let (x, y) = pt(p); if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) } },
         }
         if let Some(path) = b.finish() {
-            map.stroke_path(&path, &paint(m.color[0], m.color[1], m.color[2], alpha), &Stroke { width: width.max(2.0), line_cap: cap, line_join: LineJoin::Round, ..Stroke::default() }, Transform::identity(), mask);
+            let color = paint(m.color[0], m.color[1], m.color[2], alpha);
+            if m.fill && matches!(m.tool, 2 | 6) { map.fill_path(&path, &color, FillRule::Winding, Transform::identity(), mask); }
+            else { map.stroke_path(&path, &color, &Stroke { width: width.max(2.0), line_cap: cap, line_join: LineJoin::Round, ..Stroke::default() }, Transform::identity(), mask); }
         }
     }
+}
+
+/// мозаика: крупные квадраты среднего цвета, прочитать нельзя; блок не меньше трети меньшей стороны
+fn mosaic(map: &mut Pixmap, a: (f32, f32), c: (f32, f32), min_block: f32) {
+    let (w, h) = (map.width() as i32, map.height() as i32);
+    let (l, r) = ((a.0.min(c.0).floor() as i32).clamp(0, w), (a.0.max(c.0).ceil() as i32).clamp(0, w));
+    let (t, b) = ((a.1.min(c.1).floor() as i32).clamp(0, h), (a.1.max(c.1).ceil() as i32).clamp(0, h));
+    if r - l < 2 || b - t < 2 { return; }
+    let block = (((r - l).min(b - t) as f32 / 3.0).max(min_block).max(4.0)) as i32;
+    let data = map.pixels_mut();
+    let mut by = t;
+    while by < b {
+        let mut bx = l;
+        while bx < r {
+            let (ex, ey) = ((bx + block).min(r), (by + block).min(b));
+            let (mut sum, mut n) = ([0u32; 4], 0u32);
+            for y in by..ey { for x in bx..ex { let p = data[(y * w + x) as usize]; sum[0] += p.red() as u32; sum[1] += p.green() as u32; sum[2] += p.blue() as u32; sum[3] += p.alpha() as u32; n += 1; } }
+            if let Some(avg) = PremultipliedColorU8::from_rgba((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, (sum[3] / n) as u8) {
+                for y in by..ey { for x in bx..ex { data[(y * w + x) as usize] = avg; } }
+            }
+            bx += block;
+        }
+        by += block;
+    }
+}
+
+/// кадр, повёрнутый на четверть оборота по часовой стрелке
+pub fn rot_cw(m: &Pixmap) -> Pixmap {
+    let (w, h) = (m.width() as usize, m.height() as usize);
+    let mut out = Pixmap::new(h as u32, w as u32).expect("pixmap");
+    let (src, dst) = (m.pixels(), out.pixels_mut());
+    for y in 0..h { for x in 0..w { dst[x * h + (h - 1 - y)] = src[y * w + x]; } }
+    out
+}
+
+/// значок поворота: почти полная окружность с треугольной стрелкой; вправо - по часовой, влево - зеркально
+fn turn_icon(map: &mut Pixmap, r: R, cw: bool, on: bool, ink: [u8; 4]) {
+    fill(map, rrect(r.0, r.1, r.2, r.3, 8.0), paint(ink[0], ink[1], ink[2], if on { 26 } else { 10 }));
+    let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0 + 0.5);
+    let k = if cw { 1.0f32 } else { -1.0 };
+    let (rad, a0, sweep) = (7.0f32, (-55.0f32).to_radians(), 255.0f32.to_radians());
+    let col = paint(ink[0], ink[1], ink[2], if on { 235 } else { 80 });
+    let mut b = PathBuilder::new();
+    for i in 0..=24 {
+        let a = a0 + sweep * i as f32 / 24.0;
+        let (x, y) = (cx + k * rad * a.cos(), cy + rad * a.sin());
+        if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+    }
+    if let Some(p) = b.finish() { map.stroke_path(&p, &col, &Stroke { width: 2.0, line_cap: LineCap::Butt, line_join: LineJoin::Round, ..Stroke::default() }, Transform::identity(), None); }
+    // стрелка на конце дуги смотрит по ходу вращения
+    let end = a0 + sweep;
+    let (px, py) = (cx + k * rad * end.cos(), cy + rad * end.sin());
+    let (tx, ty) = (-k * end.sin(), end.cos());
+    let (nx, ny) = (-ty, tx);
+    let mut head = PathBuilder::new();
+    head.move_to(px + tx * 5.0, py + ty * 5.0);
+    head.line_to(px - tx * 1.5 + nx * 4.0, py - ty * 1.5 + ny * 4.0);
+    head.line_to(px - tx * 1.5 - nx * 4.0, py - ty * 1.5 - ny * 4.0);
+    head.close();
+    if let Some(p) = head.finish() { map.fill_path(&p, &col, FillRule::Winding, Transform::identity(), None); }
 }
 
 /// пометки на полном кадре: возвращает готовую картинку
@@ -611,13 +1041,13 @@ pub fn export_marks(img: image::DynamicImage, marks: &[Mark]) -> Option<image::D
     let rgba = img.to_rgba8();
     let mut map = to_pixmap(&rgba)?;
     let all: Vec<&Mark> = marks.iter().collect();
-    draw_marks(&mut map, &all, (0.0, 0.0, rgba.width() as f32, rgba.height() as f32), None);
+    draw_marks(&mut map, &all, (0.0, 0.0, rgba.width() as f32, rgba.height() as f32), None, crate::draw::FONT.get());
     let mut out = image::RgbaImage::new(rgba.width(), rgba.height());
     for (to, from) in out.pixels_mut().zip(map.pixels()) { let c = from.demultiply(); *to = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]); }
     Some(image::DynamicImage::ImageRgba8(out))
 }
 
-fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+pub(crate) fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     let k = r * 0.5523;
     let mut b = PathBuilder::new();
     b.move_to(x + r, y); b.line_to(x + w - r, y);
@@ -786,7 +1216,7 @@ mod tests {
     fn renders_all_modes() {
         let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
         let font = FontVec::try_from_vec(bytes).unwrap();
-        let mut sheet = Pixmap::new(W as u32 * 3, 1120).unwrap();
+        let mut sheet = Pixmap::new(W as u32 * 3, 1240).unwrap();
         sheet.fill(Color::from_rgba8(70, 100, 130, 255));
         let modes = [(Mode::Trim, 2), (Mode::Trim, 1), (Mode::Crop, 1), (Mode::Volume, 2), (Mode::Mark, 0), (Mode::Play, 1)];
         for (i, (mode, kind)) in modes.into_iter().enumerate() {
@@ -800,12 +1230,12 @@ mod tests {
             e.set_frame(frame);
             if mode == Mode::Crop { e.set_ratio(2); e.crop = [0.2, 0.1, 0.6, 0.6]; }
             if mode == Mode::Mark {
-                e.marks = vec![Mark { tool: 0, color: MARK_COLORS[0], pts: vec![(0.1, 0.2), (0.3, 0.5), (0.5, 0.3)], page: 0 }, Mark { tool: 1, color: MARK_COLORS[1], pts: vec![(0.6, 0.2), (0.9, 0.6)], page: 0 },
-                    Mark { tool: 2, color: MARK_COLORS[2], pts: vec![(0.2, 0.6), (0.5, 0.9)], page: 0 }, Mark { tool: 3, color: MARK_COLORS[3], pts: vec![(0.1, 0.8), (0.9, 0.85)], page: 0 }];
+                e.marks = vec![Mark { tool: 0, color: MARK_COLORS[0], pts: vec![(0.1, 0.2), (0.3, 0.5), (0.5, 0.3)], page: 0, ..Default::default() }, Mark { tool: 1, color: MARK_COLORS[1], pts: vec![(0.6, 0.2), (0.9, 0.6)], page: 0, ..Default::default() },
+                    Mark { tool: 2, color: MARK_COLORS[2], pts: vec![(0.2, 0.6), (0.5, 0.9)], page: 0, ..Default::default() }, Mark { tool: 3, color: MARK_COLORS[3], pts: vec![(0.1, 0.8), (0.9, 0.85)], page: 0, ..Default::default() }];
                 e.tool = 1; e.color = 1;
             }
             let one = e.render(&font, 4, (240, 122, 28), 150);
-            sheet.draw_pixmap(((i % 3) as u32 * W as u32) as i32, (i / 3) as i32 * 560, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            sheet.draw_pixmap(((i % 3) as u32 * W as u32) as i32, (i / 3) as i32 * 620, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
         sheet.save_png("/tmp/preview_editor.png").unwrap();
     }
@@ -876,7 +1306,357 @@ mod tests {
         let mut page = Pixmap::new(595, 842).unwrap();
         page.fill(Color::WHITE);
         e.set_frame(page);
-        e.marks = vec![Mark { tool: 4, color: MARK_COLORS[3], pts: (0..40).map(|k| (0.25 + k as f32 * 0.012, 0.7 + (k as f32 * 0.5).sin() * 0.02)).collect(), page: 0 }];
+        e.marks = vec![Mark { tool: 4, color: MARK_COLORS[3], pts: (0..40).map(|k| (0.25 + k as f32 * 0.012, 0.7 + (k as f32 * 0.5).sin() * 0.02)).collect(), page: 0, ..Default::default() }];
         e.render(&font, 4, (240, 122, 28), 150).save_png("/tmp/preview_sign.png").unwrap();
+    }
+
+    fn font() -> Option<ab_glyph::FontVec> { ab_glyph::FontVec::try_from_vec(std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").ok()?).ok() }
+
+    fn photo_ed(mode: Mode) -> Ed {
+        let mut e = Ed::new(1, "a.png".into(), mode, 0);
+        let mut page = Pixmap::new(800, 600).unwrap();
+        page.fill(Color::WHITE);
+        e.set_frame(page);
+        e
+    }
+
+    fn px(img: &image::DynamicImage, x: u32, y: u32) -> [u8; 3] { let p = img.to_rgba8().get_pixel(x, y).0; [p[0], p[1], p[2]] }
+
+    #[test]
+    fn rectangle_circle_fill_and_text_are_drawn() {
+        let white = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255])));
+        let red = [235, 72, 72];
+        let marks = vec![
+            Mark { tool: 2, color: red, pts: vec![(0.1, 0.1), (0.4, 0.4)], fill: true, ..Default::default() },
+            Mark { tool: 2, color: red, pts: vec![(0.5, 0.1), (0.9, 0.4)], ..Default::default() },
+            Mark { tool: 6, color: red, pts: vec![(0.1, 0.55), (0.4, 0.95)], fill: true, ..Default::default() },
+        ];
+        let out = export_marks(white, &marks).unwrap();
+        assert_eq!(px(&out, 100, 60), red, "залитый прямоугольник сплошной");
+        assert_eq!(px(&out, 280, 60), [255, 255, 255], "рамка внутри пустая");
+        assert_eq!(px(&out, 100, 205), red, "залитый круг сплошной");
+        assert_eq!(px(&out, 42, 168), [255, 255, 255], "угол описанного прямоугольника вне круга");
+        // надпись
+        if let Some(f) = font() {
+            let _ = crate::draw::FONT.set(f);
+            let white = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255])));
+            let out = export_marks(white, &[Mark { tool: 7, color: [20, 20, 20], pts: vec![(0.1, 0.5)], text: "Пароль".into(), ..Default::default() }]).unwrap().to_rgba8();
+            assert!(out.pixels().any(|p| p.0[0] < 120), "текст нарисован");
+        }
+    }
+
+    #[test]
+    fn hide_mark_makes_text_unreadable() {
+        // полосы, как строка текста: после мозаики соседние точки внутри блока одинаковы и серые
+        let stripes = image::RgbaImage::from_fn(400, 300, |x, _| if (x / 2) % 2 == 0 { image::Rgba([0, 0, 0, 255]) } else { image::Rgba([255, 255, 255, 255]) });
+        let out = export_marks(image::DynamicImage::ImageRgba8(stripes), &[Mark { tool: 8, pts: vec![(0.1, 0.1), (0.6, 0.3)], ..Default::default() }]).unwrap();
+        let (a, b) = (px(&out, 100, 60), px(&out, 101, 60));
+        assert_eq!(a, b);
+        assert!(a[0] > 60 && a[0] < 200, "усреднённый серый, а не чёрно-белые полосы: {a:?}");
+        assert_eq!(px(&out, 380, 280), [0, 0, 0].map(|_| if (380 / 2) % 2 == 0 { 0 } else { 255 }), "вне рамки картинка не тронута");
+    }
+
+    #[test]
+    fn text_tool_types_and_empty_text_vanishes() {
+        let mut e = photo_ed(Mode::Mark);
+        let c = e.mark_chip(5);
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert_eq!(e.tool, 7);
+        let f = e.frame_rect();
+        e.down(f.0 + f.2 * 0.3, f.1 + f.3 * 0.3);
+        e.up();
+        assert_eq!(e.editing, Some(0));
+        for ch in "Привет".chars() { assert!(e.typed(ch)); }
+        e.key(0x08, false, false);
+        assert_eq!(e.marks[0].text, "Приве");
+        assert_eq!(e.key(0x0D, false, false), None, "Enter заканчивает набор, а не сохраняет");
+        assert_eq!(e.editing, None);
+        assert!(!e.marks[0].live);
+        // пустая надпись пропадает и не оставляет шаг отмены
+        let before = e.hist.len();
+        e.down(f.0 + f.2 * 0.6, f.1 + f.3 * 0.6);
+        e.up();
+        e.down(f.0 + f.2 * 0.1, f.1 + f.3 * 0.9);
+        e.up();
+        e.key(0x1B, false, false);
+        assert_eq!(e.marks.len(), 1, "обе пустые надписи пропали, осталась первая");
+        assert_eq!(e.marks[0].text, "Приве");
+        assert_eq!(e.hist.len(), before);
+    }
+
+    #[test]
+    fn hide_tool_clicks_and_drags_over_words() {
+        use crate::privacy::Word;
+        let mut e = photo_ed(Mode::Mark);
+        e.ocr = 2;
+        let w = |t: &str, x: f32, y: f32| Word { text: t.into(), x, y, w: 100.0, h: 30.0 };
+        e.set_words(vec![vec![w("логин", 80.0, 60.0), w("пароль:", 200.0, 60.0), w("qwerty", 320.0, 60.0)], vec![w("конец", 80.0, 140.0)]], 800.0, 600.0);
+        assert_eq!(e.ocr, 2);
+        let c = e.mark_chip(6);
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert_eq!(e.tool, 8);
+        assert!(!e.want_ocr, "слова уже найдены, повторный поиск не нужен");
+        let f = e.frame_rect();
+        let at = |x: f32, y: f32| (f.0 + x / 800.0 * f.2, f.1 + y / 600.0 * f.3);
+        // щелчок по слову закрывает его, второй щелчок открывает
+        let p = at(370.0, 75.0);
+        e.down(p.0, p.1); e.up();
+        assert_eq!(e.marks.len(), 1);
+        e.down(p.0, p.1); e.up();
+        assert_eq!(e.marks.len(), 0);
+        // протяжка слева направо через два слова строки: одна рамка
+        let (a, b) = (at(130.0, 75.0), at(250.0, 75.0));
+        e.down(a.0, a.1); e.moved(b.0, b.1); e.up();
+        assert_eq!(e.marks.len(), 1);
+        // протяжка на вторую строку: по рамке на строку
+        let (a, b) = (at(130.0, 75.0), at(130.0, 155.0));
+        e.down(a.0, a.1); e.moved(b.0, b.1); e.up();
+        assert_eq!(e.marks.len(), 3);
+        // пустое место: ручная рамка
+        let (a, b) = (at(600.0, 400.0), at(700.0, 500.0));
+        e.down(a.0, a.1); e.moved(b.0, b.1); e.up();
+        assert_eq!(e.marks.len(), 4);
+        e.undo();
+        assert_eq!(e.marks.len(), 3);
+    }
+
+    #[test]
+    fn hide_tool_asks_for_words_once() {
+        let mut e = photo_ed(Mode::Mark);
+        let c = e.mark_chip(6);
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert!(e.want_ocr && e.ocr == 1);
+        e.want_ocr = false;
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert!(!e.want_ocr);
+    }
+
+    #[test]
+    fn frame_turns_and_undo_turns_back() {
+        let mut e = photo_ed(Mode::Crop);
+        e.crop = [0.1, 0.1, 0.5, 0.5];
+        let b = e.turn_btn(true);
+        e.down(b.0 + 5.0, b.1 + 5.0);
+        let f = e.frame.as_ref().unwrap();
+        assert_eq!((f.width(), f.height(), e.rot), (600, 800, 1));
+        assert_eq!(e.crop, [0.0, 0.0, 1.0, 1.0]);
+        let b = e.turn_btn(false);
+        e.down(b.0 + 5.0, b.1 + 5.0);
+        assert_eq!((e.frame.as_ref().unwrap().width(), e.rot), (800, 0));
+        e.undo();
+        assert_eq!((e.frame.as_ref().unwrap().width(), e.rot), (600, 1), "шаг назад возвращает поворот");
+        e.undo();
+        assert_eq!((e.frame.as_ref().unwrap().width(), e.rot), (800, 0));
+        // кадр видео приходит в исходном виде и поворачивается так же
+        e.turn(true);
+        let mut raw = Pixmap::new(800, 600).unwrap();
+        raw.fill(Color::WHITE);
+        e.set_frame(raw);
+        assert_eq!(e.frame.as_ref().unwrap().width(), 600);
+    }
+
+    #[test]
+    fn rotation_is_clockwise() {
+        let mut m = Pixmap::new(3, 2).unwrap();
+        m.pixels_mut()[0] = PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+        let r = rot_cw(&m);
+        assert_eq!((r.width(), r.height()), (2, 3));
+        // верхний левый угол уходит в верхний правый
+        assert_eq!(r.pixels()[1].red(), 255);
+    }
+
+    #[test]
+    fn preview_mark_tools() {
+        let Some(f) = font() else { return };
+        let mut e = photo_ed(Mode::Mark);
+        let mut page = Pixmap::new(1000, 600).unwrap();
+        page.fill(Color::from_rgba8(236, 238, 244, 255));
+        e.frame = Some(page);
+        e.tool = 8;
+        e.ocr = 2;
+        use crate::privacy::Word;
+        let w = |t: &str, x: f32, y: f32, ww: f32| Word { text: t.into(), x, y, w: ww, h: 30.0 };
+        e.set_words(vec![vec![w("Почта:", 120.0, 90.0, 110.0), w("mail@site.ru", 240.0, 90.0, 190.0)], vec![w("Пароль:", 120.0, 150.0, 120.0), w("Xk9fT2mQpL7z", 250.0, 150.0, 200.0)]], 1000.0, 600.0);
+        e.marks = vec![
+            Mark { tool: 2, color: MARK_COLORS[0], pts: vec![(0.1, 0.45), (0.4, 0.7)], fill: true, ..Default::default() },
+            Mark { tool: 6, color: MARK_COLORS[3], pts: vec![(0.5, 0.45), (0.75, 0.85)], ..Default::default() },
+            Mark { tool: 7, color: MARK_COLORS[5], pts: vec![(0.12, 0.8)], text: "Это текст".into(), ..Default::default() },
+            Mark { tool: 8, pts: vec![(0.22, 0.12), (0.45, 0.22)], ..Default::default() },
+        ];
+        e.wsel = Some((3, 3));
+        e.render(&f, 4, (240, 122, 28), 150).save_png("/tmp/preview_mark.png").unwrap();
+        let mut c = photo_ed(Mode::Crop);
+        c.turn(true);
+        c.render(&f, 4, (240, 122, 28), 150).save_png("/tmp/preview_crop_turn.png").unwrap();
+    }
+
+    #[test]
+    fn zoom_pan_and_clicks_outside_view() {
+        let mut e = photo_ed(Mode::Mark);
+        let f0 = e.frame_rect();
+        let (x, y) = (f0.0 + f0.2 * 0.25, f0.1 + f0.3 * 0.25);
+        e.wheel(x, y, 120, true, false);
+        assert!(e.zoom > 1.0);
+        let f = e.frame_rect();
+        assert!(((x - f.0) / f.2 - 0.25).abs() < 0.01, "точка под курсором остаётся на месте");
+        for _ in 0..30 { e.wheel(x, y, 120, true, false); }
+        assert_eq!(e.zoom, 10.0);
+        e.key(0x30, false, true);
+        assert_eq!((e.zoom, e.pan), (1.0, (0.5, 0.5)));
+        e.key(0xBB, true, true);
+        assert!((e.zoom - 1.25).abs() < 1e-4, "Ctrl и плюс");
+        e.key(0xBD, false, true);
+        assert_eq!(e.zoom, 1.0, "Ctrl и минус возвращает масштаб");
+        // увеличенный кадр шире просмотра: нажатие на панели инструментов не рисует
+        for _ in 0..8 { e.wheel(x, y, 120, true, false); }
+        let p = e.preview();
+        e.down(p.0 + 10.0, p.1 + p.3 + 8.0);
+        assert!(e.cur.is_none(), "вне просмотра рисовать нельзя");
+        // перетаскивание средней кнопкой сдвигает кадр
+        let before = e.pan;
+        e.pan_start(300.0, 200.0);
+        e.moved(240.0, 170.0);
+        e.up();
+        assert!(e.pan.0 > before.0 && e.pan.1 > before.1);
+        // колесо без Ctrl прокручивает увеличенный кадр
+        let py = e.pan.1;
+        e.wheel(300.0, 200.0, -120, false, false);
+        assert!(e.pan.1 > py);
+    }
+
+    #[test]
+    fn frame_swatches_and_pixel_size() {
+        let mut e = photo_ed(Mode::Crop);
+        e.dims = (4000, 3000);
+        assert_eq!(e.size_label(), "4000 × 3000");
+        e.crop = [0.0, 0.0, 0.5, 0.5];
+        assert_eq!(e.size_label(), "2000 × 1500");
+        e.turn(true);
+        assert_eq!(e.size_label(), "3000 × 4000", "после поворота стороны поменялись");
+        let before = e.frame_rect();
+        let (cx, cy) = e.fswatch(3);
+        e.down(cx, cy);
+        assert_eq!(e.fstyle, Some(2));
+        assert!(e.frame_rect().2 < before.2, "вокруг кадра остаётся место под рамку");
+        e.down(cx, cy);
+        assert_eq!(e.fstyle, None, "повторный щелчок снимает рамку");
+        let (nx, ny) = e.fswatch(0);
+        e.down(cx, cy);
+        e.down(nx, ny);
+        assert_eq!(e.fstyle, None, "первый кружок - без рамки");
+    }
+
+    #[test]
+    fn fill_belongs_to_shapes_only() {
+        let mut e = photo_ed(Mode::Mark);
+        let c = e.mark_chip(7);
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert!(!e.fill, "у пера заливки нет");
+        let rect = e.mark_chip(2);
+        e.down(rect.0 + 5.0, rect.1 + 5.0);
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert!(e.fill);
+        let f = e.frame_rect();
+        e.down(f.0 + 50.0, f.1 + 50.0);
+        e.moved(f.0 + 150.0, f.1 + 120.0);
+        e.up();
+        assert!(e.marks[0].fill && e.marks[0].tool == 2);
+        // другой инструмент заливку не наследует
+        let pen = e.mark_chip(0);
+        e.down(pen.0 + 5.0, pen.1 + 5.0);
+        e.down(f.0 + 10.0, f.1 + 200.0);
+        e.moved(f.0 + 60.0, f.1 + 230.0);
+        e.up();
+        assert!(e.marks.last().is_some_and(|m| m.tool == 0 && !m.fill), "перо заливку не получает");
+    }
+
+    #[test]
+    fn header_buttons_are_not_window_handle() {
+        let c = photo_ed(Mode::Crop);
+        assert!(!c.caption(30.0, 20.0) && !c.caption(70.0, 20.0), "назад и вперёд кликаются");
+        assert!(c.caption(300.0, 20.0));
+        assert!(!c.caption(W - 20.0, 20.0), "крестик кликается");
+        assert!(!c.caption(300.0, 60.0));
+        let p = Ed::new(1, "a.mp4".into(), Mode::Play, 0);
+        assert!(p.caption(30.0, 20.0), "у плеера слева кнопок нет");
+    }
+
+    #[test]
+    fn preview_mark_frame_zoom() {
+        let Some(f) = font() else { return };
+        let mut e = photo_ed(Mode::Mark);
+        let mut page = Pixmap::new(1000, 600).unwrap();
+        page.fill(Color::from_rgba8(236, 238, 244, 255));
+        e.frame = Some(page);
+        e.tool = 2;
+        e.fill = true;
+        e.fstyle = Some(0);
+        e.marks = vec![
+            Mark { tool: 2, color: MARK_COLORS[0], pts: vec![(0.1, 0.2), (0.4, 0.5)], fill: true, ..Default::default() },
+            Mark { tool: 6, color: MARK_COLORS[3], pts: vec![(0.5, 0.3), (0.8, 0.8)], ..Default::default() },
+            Mark { tool: 7, color: MARK_COLORS[5], pts: vec![(0.12, 0.7)], text: "Текст на кадре".into(), ..Default::default() },
+        ];
+        e.render(&f, 4, (240, 122, 28), 150).save_png("/tmp/preview_mark_frame.png").unwrap();
+        e.fstyle = None;
+        e.zoom_at(400.0, 250.0, 3.0);
+        e.render(&f, 4, (240, 122, 28), 150).save_png("/tmp/preview_mark_zoom.png").unwrap();
+        let mut c = photo_ed(Mode::Crop);
+        let mut page = Pixmap::new(1000, 600).unwrap();
+        page.fill(Color::from_rgba8(236, 238, 244, 255));
+        c.frame = Some(page);
+        c.dims = (4032, 2268);
+        c.fstyle = Some(1);
+        c.crop = [0.1, 0.1, 0.8, 0.8];
+        c.render(&f, 4, (240, 122, 28), 150).save_png("/tmp/preview_crop_frame.png").unwrap();
+    }
+
+    #[test]
+    fn crop_sides_move_alone() {
+        let mut e = photo_ed(Mode::Crop);
+        e.crop = [0.2, 0.2, 0.6, 0.6];
+        e.ratio = 2;
+        let (l, t, _w, h) = e.crop_px();
+        // левая сторона посередине: тянется только она, пропорция освобождается
+        e.down(l + 1.0, t + h / 2.0);
+        assert!(matches!(e.drag, Drag::Edge(0)));
+        e.moved(l - 40.0, t + h / 2.0 + 30.0);
+        e.up();
+        assert!(e.crop[0] < 0.2 && (e.crop[1] - 0.2).abs() < 1e-5 && (e.crop[1] + e.crop[3] - 0.8).abs() < 1e-5 && (e.crop[0] + e.crop[2] - 0.8).abs() < 1e-5);
+        assert_eq!(e.ratio, 0);
+        // нижняя и верхняя
+        let (l, t, w, h) = e.crop_px();
+        e.down(l + w / 2.0, t + h);
+        assert!(matches!(e.drag, Drag::Edge(3)));
+        e.moved(l + w / 2.0, t + h - 50.0);
+        e.up();
+        assert!(e.crop[1] + e.crop[3] < 0.8);
+        // не схлопывается
+        let (l, t, w, h) = e.crop_px();
+        e.down(l + w, t + h / 2.0);
+        e.moved(l - 500.0, t + h / 2.0);
+        e.up();
+        assert!(e.crop[2] >= 0.02 - 1e-6);
+        // угол по-прежнему важнее стороны
+        let (l, t, ..) = e.crop_px();
+        e.down(l + 1.0, t + 1.0);
+        assert!(matches!(e.drag, Drag::Corner(..)));
+        e.up();
+    }
+
+    #[test]
+    fn audio_track_chip_cycles_and_keeps_choice() {
+        let mut e = Ed::new(1, "a.mp4".into(), Mode::Trim, 0);
+        e.dur = 10.0;
+        e.end = 10.0;
+        assert!(!e.has_track_chip(), "одна дорожка - выбирать нечего");
+        e.atracks = 2;
+        assert_eq!(e.keep_track(), Some(0), "по умолчанию первая дорожка");
+        let c = e.track_chip();
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert_eq!((e.atrack, e.keep_track()), (1, Some(1)));
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert_eq!((e.atrack, e.keep_track(), e.play_track()), (2, None, 1), "«все» сохраняет все дорожки");
+        e.down(c.0 + 5.0, c.1 + 5.0);
+        assert_eq!(e.atrack, 0);
     }
 }

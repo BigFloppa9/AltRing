@@ -1,6 +1,9 @@
 use ab_glyph::{Font, FontVec, ScaleFont};
 use tiny_skia::*;
 
+/// шрифт программы: нужен и окнам, и пометкам, которые рисуются в файл
+pub static FONT: std::sync::OnceLock<FontVec> = std::sync::OnceLock::new();
+
 pub const SIZE: u32 = 480;
 const C: f32 = 240.0;
 
@@ -233,18 +236,40 @@ fn bubbles(map: &mut Pixmap, font: &FontVec, arc: &Arc, base: (u8, u8, u8), ink:
 /// стопка уведомлений: карточки по 84 px, новые снизу; busy - идёт обработка
 pub const CARD: u32 = 96;
 
-pub fn toasts(font: &FontVec, cards: &[(String, String, bool)], palette: usize, accent: (u8, u8, u8), phase: f32) -> Pixmap {
+/// кнопки карточки-вопроса: левый край и ширина; по высоте они занимают 58..88 карточки
+pub const TOAST_BTN: [(f32, f32); 3] = [(16.0, 108.0), (132.0, 108.0), (248.0, 56.0)];
+
+/// cards: заголовок, строка, идёт ли обработка, доля готовности для полосы (только у самых долгих работ), кнопки (у вопросов)
+pub fn toasts(font: &FontVec, cards: &[(String, String, bool, Option<f32>, Vec<String>)], palette: usize, accent: (u8, u8, u8), phase: f32) -> Pixmap {
     let mut map = Pixmap::new(320, CARD * cards.len().max(1) as u32).expect("pixmap");
     let (base, ink) = colors(palette);
-    for (i, (title, line, busy)) in cards.iter().enumerate() {
+    for (i, (title, line, busy, bar, buttons)) in cards.iter().enumerate() {
         let y = CARD as f32 * i as f32;
         let mut fill = |x, yy, w, h, p: Paint| if let Some(r) = Rect::from_xywh(x, yy, w, h) { map.fill_rect(r, &p, Transform::identity(), None) };
         fill(0.0, y, 320.0, CARD as f32 - 2.0, paint(base.0, base.1, base.2, 205));
         let pulse = if *busy { (128.0 + 127.0 * phase.sin()) as u8 } else { 255 };
         fill(0.0, y, 5.0, CARD as f32 - 2.0, paint(accent.0, accent.1, accent.2, pulse));
-        text(&mut map, font, title, 160.0, y + 36.0, 20.0, ink, 250.0);
-        text(&mut map, font, line, 160.0, y + 70.0, 15.0, [ink[0], ink[1], ink[2], 185], 296.0);
+        if buttons.is_empty() {
+            text(&mut map, font, title, 160.0, y + 36.0, 20.0, ink, 250.0);
+            text(&mut map, font, line, 160.0, y + 70.0, 15.0, [ink[0], ink[1], ink[2], 185], 296.0);
+        } else {
+            // вопрос: заголовок и строка выше, под ними ряд кнопок
+            text(&mut map, font, title, 160.0, y + 20.0, 18.0, ink, 270.0);
+            text(&mut map, font, line, 160.0, y + 42.0, 14.0, [ink[0], ink[1], ink[2], 185], 296.0);
+            for (k, label) in buttons.iter().enumerate().take(3) {
+                let (bx, bw) = TOAST_BTN[k];
+                let (bg, fg) = if k == 0 { (paint(accent.0, accent.1, accent.2, 255), [24, 14, 4, 255]) } else { (paint(ink[0], ink[1], ink[2], 34), ink) };
+                if let Some(shape) = crate::editor::rrect(bx, y + 58.0, bw, 30.0, 9.0) { map.fill_path(&shape, &bg, FillRule::Winding, Transform::identity(), None); }
+                text(&mut map, font, label, bx + bw / 2.0, y + 73.0, 15.0, fg, bw - 8.0);
+            }
+        }
         text(&mut map, font, "×", 302.0, y + 20.0, 20.0, ink, 24.0);
+        if let Some(done) = bar {
+            let (x0, wide, by) = (16.0, 288.0, y + CARD as f32 - 14.0);
+            let mut rect = |x: f32, w: f32, p: Paint| if let Some(r) = Rect::from_xywh(x, by, w.max(1.0), 5.0) { map.fill_rect(r, &p, Transform::identity(), None) };
+            rect(x0, wide, paint(ink[0], ink[1], ink[2], 55));
+            rect(x0, wide * done.clamp(0.0, 1.0), paint(accent.0, accent.1, accent.2, 255));
+        }
     }
     map
 }
@@ -252,6 +277,34 @@ pub fn toasts(font: &FontVec, cards: &[(String, String, bool)], palette: usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// кольцо для фото целиком: девять секторов, открыта «Рамка»
+    #[test]
+    fn preview_photo_ring() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
+        let font = FontVec::try_from_vec(bytes).unwrap();
+        let items = crate::items::ring(0, &[], "png", false, 1);
+        let key = |i: &crate::items::Item| if i.act.is_empty() { i.sub.first().map_or("", |s| s.act) } else { i.act };
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        let icons: Vec<&str> = items.iter().map(|i| key(i)).collect();
+        let open = items.iter().position(|i| i.label == "Рамка").unwrap();
+        let sub = &items[open].sub;
+        let (sl, si): (Vec<&str>, Vec<&str>) = (sub.iter().map(|i| i.label.as_str()).collect(), sub.iter().map(|i| i.act).collect());
+        let marks = vec![false; sub.len()];
+        let arc = Arc { mid: -90.0 + 360.0 / items.len() as f32 * open as f32, labels: &sl, hover: Some(1), t: 1.0, icons: &si, marks: &marks };
+        let center = Center::Shrink { name: "screenshot.png".into(), old: 154_624, new: Some(61_000), note: "1920×1080".into() };
+        ring(&font, &labels, &icons, &vec![false; labels.len()], 1.0, Some(open), Some(arc), None, &center, 4, (240, 122, 28), 238).save_png("/tmp/preview_ring_photo.png").unwrap();
+    }
+
+
+    #[test]
+    fn preview_toast_progress() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
+        let font = FontVec::try_from_vec(bytes).unwrap();
+        let cards = vec![("42% · осталось 1:25".to_string(), "daisies.mov".to_string(), true, Some(0.42), vec![]), ("Готово".to_string(), "daisies_small.mp4".to_string(), false, None, vec![]), ("Обновление v1.2.0".to_string(), "Установить сейчас?".to_string(), false, None, vec!["Да".to_string(), "Нет".to_string(), "…".to_string()])];
+        toasts(&font, &cards, 4, (240, 122, 28), 1.0).save_png("/tmp/preview_toast.png").unwrap();
+    }
+
     #[test]
     fn preview() {
         assert_eq!(human(2_621_440), "2.5 МБ");

@@ -12,7 +12,8 @@ use crate::icons::ACCENTS;
 const MAT_A: [u8; 3] = [238, 150, 80];
 fn body() -> u8 { MAT_A[MATERIAL.load(Relaxed).min(2)] }
 fn accent_rgb() -> (u8, u8, u8) { let n = ACCENT.load(Relaxed); if n >= 7 { crate::icons::custom_rgb() } else { ACCENTS[n].1 } }
-static FONT: OnceLock<ab_glyph::FontVec> = OnceLock::new();
+use crate::draw::FONT;
+use crate::update;
 static PALETTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static ACCENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -372,6 +373,16 @@ unsafe fn edit_draw(hwnd: HWND) {
     blit(hwnd, &map, 255);
 }
 
+/// слова на фото для «Скрыть»: OCR Windows на полном снимке
+fn start_ocr(raw: isize) {
+    let Some((id, file)) = with_ed(raw, |e| (e.id, e.file.clone())) else { return };
+    std::thread::spawn(move || {
+        let found = crate::photo::open_oriented(&file).ok().map(|i| i.to_rgba8()).and_then(|img| { let (iw, ih) = (img.width() as f32, img.height() as f32); winrt::ocr(&img).ok().map(|l| (l, iw, ih)) });
+        with_ed(raw, |e| if e.id == id { match found { Some((lines, iw, ih)) => e.set_words(lines, iw, ih), None => e.ocr = 3 } });
+        redraw(raw);
+    });
+}
+
 unsafe fn open_editor(file: PathBuf, mode: Mode) {
     let kind = media::kind(std::slice::from_ref(&file));
     let id = EDID.fetch_add(1, Relaxed);
@@ -404,11 +415,18 @@ unsafe fn open_editor(file: PathBuf, mode: Mode) {
             return;
         }
         if kind == 0 {
-            if let Ok(img) = crate::photo::open_oriented(&file) { load(img.thumbnail(1400, 1400).to_rgba8()); }
+            if let Ok(img) = crate::photo::open_oriented(&file) {
+                let (iw, ih) = (img.width(), img.height());
+                alive(&mut |e| e.dims = (iw, ih));
+                // для «Рисовать» кадр крупнее: мелкий текст нужно разглядеть при увеличении
+                let side = if mode == Mode::Mark { 3000 } else { 1400 };
+                load(img.thumbnail(side, side).to_rgba8());
+            }
             return;
         }
         let dur = media::ffmpeg_path().and_then(|t| media::seconds(&t, &file)).unwrap_or(0.0);
         if !alive(&mut |e| { e.dur = dur; e.end = dur; if dur <= 0.0 { e.note = t("Ошибка").into(); } }) { return; }
+        if kind == 1 { let n = media::audio_tracks(&file); alive(&mut |e| e.atracks = n); }
         redraw(raw);
         match (kind, mode) {
             (_, Mode::Volume) => { let peaks = media::peaks_abs(&file, 240); alive(&mut |e| e.peaks_abs = peaks.clone()); redraw(raw); }
@@ -418,7 +436,10 @@ unsafe fn open_editor(file: PathBuf, mode: Mode) {
                 redraw(raw);
                 if mode == Mode::Play { toggle_play(raw); }
             }
-            (_, Mode::Crop) => { if let Some(img) = media::frame(&file, (dur * 0.1).min(dur), 960) { load(img); } }
+            (_, Mode::Crop) => {
+                if let Some(d) = media::video_size(&file) { alive(&mut |e| e.dims = d); }
+                if let Some(img) = media::frame(&file, (dur * 0.1).min(dur), 960) { load(img); }
+            }
             _ => {
                 if let Some(img) = media::frame(&file, 0.0, 960) { load(img); }
                 if mode == Mode::Play { toggle_play(raw); }
@@ -465,7 +486,7 @@ fn restart_audio(e: &mut Ed) {
     if !e.playing { return; }
     if let Some(mut c) = e.audio_child.take() { let _ = c.kill(); let _ = c.wait(); }
     let db = (e.mode == Mode::Volume).then_some(e.db);
-    if let Ok(c) = media::play_audio(&e.file, e.pos, (e.play_end - e.pos).max(0.3), db) { e.audio_child = Some(c); }
+    if let Ok(c) = media::play_audio(&e.file, e.pos, (e.play_end - e.pos).max(0.3), db, e.play_track()) { e.audio_child = Some(c); }
     e.audio_at = Some(std::time::Instant::now());
     if e.audio || e.mode == Mode::Volume { e.clock = Some((std::time::Instant::now(), e.pos)); }
 }
@@ -496,7 +517,7 @@ fn toggle_play(raw: isize) {
         e.note.clear();
         e.clock = Some((std::time::Instant::now(), from));
         let db = (e.mode == Mode::Volume).then_some(e.db);
-        match media::play_audio(&e.file, from, to - from, db) { Ok(c) => e.audio_child = Some(c), Err(_) => e.note = t("Нет ffplay").into() }
+        match media::play_audio(&e.file, from, to - from, db, e.play_track()) { Ok(c) => e.audio_child = Some(c), Err(_) => e.note = t("Нет ffplay").into() }
         (e.id, e.gen, e.file.clone(), from, to - from, e.aspect(), e.video && matches!(e.mode, Mode::Trim | Mode::Crop | Mode::Play))
     };
     let (id, gen, file, from, len, aspect, frames) = job;
@@ -544,18 +565,25 @@ unsafe fn editor_cmd(hwnd: HWND, cmd: Cmd) {
             let Some(mut e) = eds().as_mut().and_then(|m| m.remove(&(hwnd as isize))) else { return };
             stop_play(&mut e);
             DestroyWindow(hwnd);
-            let (file, mode, range, rect, db, marks) = (e.file.clone(), e.mode, (e.start, e.end), e.crop, e.db, std::mem::take(&mut e.marks));
+            let (file, mode, range, rect, db, marks, rot, fstyle, track) = (e.file.clone(), e.mode, (e.start, e.end), e.crop, e.db, std::mem::take(&mut e.marks), e.rot, e.fstyle, e.keep_track());
             std::thread::spawn(move || {
                 let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let id = card(None, t("Обработка").into(), name.clone(), None, true);
+                media::JOB.with(|j| j.set(id));
                 let result = match mode {
-                    Mode::Trim => media::cut(&file, range.0, range.1),
-                    Mode::Crop => media::crop(&file, rect),
+                    Mode::Trim => media::cut(&file, range.0, range.1, track),
+                    Mode::Crop => media::crop(&file, rect, rot, track),
                     Mode::Volume => media::volume(&file, db),
                     Mode::Mark => media::mark(&file, &marks),
                     Mode::Sign => media::sign(&file, &marks),
                     Mode::Play => return,
                 };
+                // выбранная рамка ложится на готовый результат, промежуточный файл не остаётся
+                let result = match (result, fstyle, mode) {
+                    (Ok(out), Some(style), Mode::Crop | Mode::Mark) => media::framed(&out, style).inspect(|_| { let _ = std::fs::remove_file(&out); }),
+                    (r, _, _) => r,
+                };
+                media::finish(id);
                 match result {
                     Ok(out) => { desktop::settle(&file, std::slice::from_ref(&out)); card(Some(id), t("Готово").into(), name, Some(out), false); }
                     Err(e) => { card(Some(id), e.to_string().chars().take(36).collect(), name, Some(file), false); }
@@ -581,10 +609,27 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             let mut r: RECT = zeroed();
             GetWindowRect(hwnd, &mut r);
             let (px, py) = ((l as i16) as i32 - r.left, ((l >> 16) as i16) as i32 - r.top);
-            return if py < 44 && px < editor::W as i32 - 50 { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+            return if with_ed(hwnd as isize, |e| e.caption(px as f32, py as f32)).unwrap_or(false) { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
         }
-        WM_LBUTTONDOWN => { SetCapture(hwnd); touch(&mut |e| e.down(x, y)) }
-        WM_MOUSEMOVE if w & 1 != 0 => { touch(&mut |e| { e.moved(x, y); None }) }
+        WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
+            let c = touch(&mut |e| e.down(x, y));
+            // «Скрыть»: слова ищутся в отдельном потоке
+            if with_ed(hwnd as isize, |e| std::mem::take(&mut e.want_ocr)) == Some(true) { start_ocr(hwnd as isize); }
+            c
+        }
+        WM_MOUSEMOVE if w & 0x11 != 0 => { touch(&mut |e| { e.moved(x, y); None }) }
+        // колесо: с Ctrl масштаб (координаты колеса - экранные), без него прокрутка увеличенного кадра
+        WM_MOUSEWHEEL => {
+            let mut r: RECT = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let (px, py) = ((((l as i16) as i32) - r.left) as f32, ((((l >> 16) as i16) as i32) - r.top) as f32);
+            let (ctrl, shift) = (GetKeyState(VK_CONTROL as i32) < 0, GetKeyState(VK_SHIFT as i32) < 0);
+            let delta = ((w >> 16) as i16) as i32;
+            touch(&mut |e| { e.wheel(px, py, delta, ctrl, shift); None })
+        }
+        WM_MBUTTONDOWN => { SetCapture(hwnd); touch(&mut |e| { e.pan_start(x, y); None }) }
+        WM_MBUTTONUP => { ReleaseCapture(); touch(&mut |e| { e.up(); None }) }
         WM_LBUTTONUP => {
             ReleaseCapture();
             let mut again = false;
@@ -596,6 +641,8 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             let (shift, ctrl) = (GetKeyState(VK_SHIFT as i32) < 0, GetKeyState(VK_CONTROL as i32) < 0);
             touch(&mut |e| e.key(w as u16, shift, ctrl))
         }
+        // набор надписи в «Рисовать»
+        WM_CHAR => { if let Some(c) = char::from_u32(w as u32) { touch(&mut |e| { e.typed(c); None }); } None }
         WM_TIMER => {
             // кадры видео приходят сами; по таймеру идёт только линия у звука
             let mut redraw_now = false;
@@ -706,7 +753,10 @@ unsafe fn pick_folder() -> Option<PathBuf> {
 }
 
 /// что показать в уведомлении: заголовок, строка, файл для «открыть»
-struct Card { id: u32, title: String, line: String, file: Option<PathBuf>, busy: bool, left: u32 }
+struct Card { id: u32, title: String, line: String, file: Option<PathBuf>, busy: bool, left: u32, ask: bool, eta: Option<media::Eta> }
+/// предложенное обновление и главное окно (для выхода при установке)
+static OFFER: Mutex<Option<update::Release>> = Mutex::new(None);
+static MAIN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static CARDS: Mutex<Vec<Card>> = Mutex::new(Vec::new());
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static TOAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -715,7 +765,7 @@ fn cards() -> std::sync::MutexGuard<'static, Vec<Card>> { CARDS.lock().unwrap_or
 /// создаёт или обновляет карточку; законченная сопровождается звуком уведомления
 fn card(id: Option<u32>, title: String, line: String, file: Option<PathBuf>, busy: bool) -> u32 {
     let id = id.unwrap_or_else(|| NEXT.fetch_add(1, Relaxed));
-    let new = Card { id, title, line, file, busy, left: if busy { 117 } else { 83 } };
+    let new = Card { id, title, line, file, busy, left: if busy { 117 } else { 83 }, ask: false, eta: None };
     let mut list = cards();
     match list.iter_mut().find(|c| c.id == id) { Some(c) => *c = new, None => list.push(new) }
     // звук вшит в программу; SND_MEMORY читает его прямо из exe
@@ -726,6 +776,94 @@ fn card(id: Option<u32>, title: String, line: String, file: Option<PathBuf>, bus
     id
 }
 
+/// карточка-вопрос с кнопками «Да», «Нет» и «…»; висит, пока на неё не ответят
+fn ask_card(title: String, line: String) {
+    let id = NEXT.fetch_add(1, Relaxed);
+    let mut list = cards();
+    list.retain(|c| !c.ask);
+    list.push(Card { id, title, line, file: None, busy: false, left: 117, ask: true, eta: None });
+    drop(list);
+    static SOUND: &[u8] = include_bytes!("../assets/notify.wav");
+    unsafe { windows_sys::Win32::Media::Audio::PlaySoundW(SOUND.as_ptr().cast(), null_mut(), windows_sys::Win32::Media::Audio::SND_MEMORY | windows_sys::Win32::Media::Audio::SND_ASYNC | windows_sys::Win32::Media::Audio::SND_NODEFAULT); }
+}
+
+fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+fn skipped_tag() -> String { std::fs::read_to_string(media::data_dir().join("update_skip")).unwrap_or_default().trim().to_string() }
+
+/// проверка обновлений в фоне. Автоматическая молчит, если сети нет, версия та же или это предложение уже отклонено;
+/// ручная отвечает всегда
+fn check_updates(manual: bool) {
+    std::thread::spawn(move || {
+        let current = env!("CARGO_PKG_VERSION");
+        match update::check(current) {
+            update::Check::Newer(r) => {
+                if !manual && skipped_tag() == r.tag { return; }
+                let title = format!("{} {}", t("Обновление"), r.tag);
+                *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                ask_card(title, t("Установить сейчас?").into());
+            }
+            update::Check::Same if manual => { card(None, t("Установлена последняя версия").into(), format!("AltRing v{current}"), None, false); }
+            update::Check::Offline if manual => { card(None, t("Нет соединения с сайтом").into(), t("Проверьте подключение к интернету").into(), None, false); }
+            _ => {}
+        }
+    });
+}
+
+/// автопроверка при запуске (через 20 секунд, чтобы не мешать загрузке); «напомнить позже» откладывает её на 1-5 часов
+fn schedule_update_check(delay: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(delay));
+        if setting("update_off") != 0 { return; }
+        let until = setting("update_snooze") as u64;
+        if until > now_secs() { schedule_update_check(until - now_secs()); return; }
+        check_updates(false);
+    });
+}
+
+/// «Да»: скачать новый exe, подменить текущий и запустить заново
+fn install_update() {
+    let Some(r) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    std::thread::spawn(move || {
+        if r.url.is_empty() {
+            let _ = std::process::Command::new("explorer").arg(format!("https://github.com/{}/releases/latest", update::REPO)).spawn();
+            return;
+        }
+        let line = format!("AltRing {}", r.tag);
+        let id = card(None, t("Загрузка обновления").into(), line.clone(), None, true);
+        let dir = std::env::temp_dir().join("AltRing");
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join("AltRing_new.exe");
+        if update::download(&r.url, &dest) && update::apply(&dest) {
+            unsafe { Shell_NotifyIconW(NIM_DELETE, &tray_data(MAIN.load(Relaxed) as HWND)); }
+            std::process::exit(0);
+        }
+        card(Some(id), t("Не удалось скачать").into(), line, None, false);
+    });
+}
+
+/// кнопка «…» у вопроса об обновлении
+unsafe fn ask_more(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, wide(t("Напомнить позже")).as_ptr());
+    AppendMenuW(menu, MF_STRING, 2, wide(t("Не напоминать")).as_ptr());
+    let mut p: POINT = zeroed();
+    GetCursorPos(&mut p);
+    SetForegroundWindow(hwnd);
+    let choice = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, hwnd, null()) as usize;
+    DestroyMenu(menu);
+    match choice {
+        1 => {
+            // через 1-5 часов, по ходу часов: случайность не нужна, нужен разброс
+            let hours = 1 + now_secs() % 5;
+            save("update_snooze", (now_secs() + hours * 3600) as usize);
+            schedule_update_check(hours * 3600);
+        }
+        2 => save("update_off", 1),
+        _ => return,
+    }
+    cards().retain(|c| !c.ask);
+}
+
 /// карточки складываются стопкой; пока курсор на карточке, её отсчёт начинается заново
 unsafe fn toast_tick() {
     let (hwnd, Some(font)) = (TOAST.load(Relaxed) as HWND, FONT.get()) else { return };
@@ -734,11 +872,23 @@ unsafe fn toast_tick() {
     GetWindowRect(hwnd, &mut r);
     let over = (PtInRect(&r, p) != 0).then(|| ((p.y - r.top) / draw::CARD as i32) as usize);
     for (i, c) in list.iter_mut().enumerate() {
-        if over == Some(i) { c.left = if c.busy { 117 } else { 83 } } else { c.left = c.left.saturating_sub(1) }
+        // карточка долгой работы висит, пока идёт работа
+        if over == Some(i) || c.ask || (c.busy && media::progress(c.id).is_some()) { c.left = if c.busy { 117 } else { 83 } } else { c.left = c.left.saturating_sub(1) }
     }
     list.retain(|c| c.left > 0);
     if list.is_empty() { drop(list); ShowWindow(hwnd, SW_HIDE); return; }
-    let view: Vec<_> = list.iter().map(|c| (c.title.clone(), c.line.clone(), c.busy)).collect();
+    let now = std::time::Instant::now();
+    let view: Vec<_> = list.iter_mut().map(|c| {
+        let buttons = if c.ask { vec![t("Да").to_string(), t("Нет").to_string(), "…".to_string()] } else { Vec::new() };
+        match c.busy.then(|| media::progress(c.id)).flatten() {
+            Some((done, left)) => {
+                // оставшееся время не прыгает: см. media::Eta
+                let eta = c.eta.get_or_insert_with(|| media::Eta::new(left, now)).show(left, now);
+                (format!("{}% · {} {}", (done * 100.0) as u32, t("осталось"), editor::clock(eta).split('.').next().unwrap_or("")), c.line.clone(), true, Some(done), buttons)
+            }
+            None => (c.title.clone(), c.line.clone(), c.busy, None, buttons),
+        }
+    }).collect();
     drop(list);
     let phase = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f32 / 180.0);
     let mut area: RECT = zeroed();
@@ -753,11 +903,27 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     let (x, y) = (l as u16 as i32, (l >> 16) as u16 as i32);
     let mut list = cards();
     let i = (y / draw::CARD as i32) as usize;
-    if i < list.len() {
-        let c = list.remove(i);
-        if !(x > 284 && y % (draw::CARD as i32) < 36) {
-            if let Some(f) = c.file { let _ = std::process::Command::new("explorer").arg(format!("/select,{}", f.display())).spawn(); }
+    if i >= list.len() { return 0; }
+    let local = y % (draw::CARD as i32);
+    let cross = x > 284 && local < 36;
+    if list[i].ask && !cross {
+        // вопрос закрывается только своими кнопками
+        let k = draw::TOAST_BTN.iter().position(|&(bx, bw)| (58..88).contains(&local) && x as f32 >= bx && x as f32 <= bx + bw);
+        drop(list);
+        match k {
+            Some(0) => { cards().retain(|c| !c.ask); install_update(); }
+            Some(1) => {
+                if let Some(r) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).take() { let _ = std::fs::create_dir_all(media::data_dir()); let _ = std::fs::write(media::data_dir().join("update_skip"), r.tag); }
+                cards().retain(|c| !c.ask);
+            }
+            Some(_) => ask_more(hwnd),
+            None => {}
         }
+        return 0;
+    }
+    let c = list.remove(i);
+    if !cross {
+        if let Some(f) = c.file { let _ = std::process::Command::new("explorer").arg(format!("/select,{}", f.display())).spawn(); }
     }
     0
 }
@@ -788,21 +954,25 @@ fn start(files: Vec<PathBuf>, act: &'static str) {
     let name = files.first().and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy().into_owned();
     // (закончено, номер карточки): «Обработка» появляется, только если работа длится дольше 2 секунд
     let shared = std::sync::Arc::new(Mutex::new((false, None::<u32>)));
+    // номер карточки известен заранее: по нему работа сообщает, сколько уже сделано
+    let job = NEXT.fetch_add(1, Relaxed);
     if matches!(media::kind(&files), 1 | 2 | 4) || matches!(act, "bg" | "clean") {
         let (shared, name) = (shared.clone(), name.clone());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-            if !g.0 { g.1 = Some(card(None, t("Обработка").into(), name, None, true)); }
+            if !g.0 { g.1 = Some(card(Some(job), t("Обработка").into(), name, None, true)); }
         });
     }
     std::thread::spawn(move || {
+        media::JOB.with(|j| j.set(job));
         let folder = if matches!(act, "copyto" | "move") { unsafe { pick_folder() } } else { None };
         if matches!(act, "copyto" | "move") && folder.is_none() { return; }
         let clock = std::time::Instant::now();
         // что лежало на рабочем столе до работы: новые файлы потом встанут рядом с исходным
         let desk = files.first().and_then(|f| f.parent()).filter(|p| desktop::is_desktop(p)).map(|p| (p.to_path_buf(), listing(p)));
         let errors = media::run(&files, act, folder.as_deref());
+        media::finish(job);
         if let (Some((dir, before)), Some(origin)) = (desk, files.first()) {
             let new: Vec<PathBuf> = listing(&dir).into_iter().filter(|p| !before.contains(p)).collect();
             desktop::settle(origin, &new);
@@ -934,6 +1104,8 @@ unsafe fn tray_menu(hwnd: HWND) {
     radio(menu, &format!("{}: {}", t("Язык"), t(names[current])), 300, &names, current);
     let auto = reg(&["query", RUN, "/v", "AltRing"]);
     AppendMenuW(menu, if auto { MF_CHECKED } else { MF_UNCHECKED }, 3, wide(t("Запускать вместе с Windows")).as_ptr());
+    AppendMenuW(menu, MF_STRING, 4, wide(t("Проверить обновления")).as_ptr());
+    AppendMenuW(menu, if setting("update_off") == 0 { MF_CHECKED } else { MF_UNCHECKED }, 5, wide(t("Проверять обновления автоматически")).as_ptr());
     AppendMenuW(menu, MF_STRING, 1, wide(t("Выход")).as_ptr());
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -944,6 +1116,8 @@ unsafe fn tray_menu(hwnd: HWND) {
         1 => { Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd)); PostQuitMessage(0); }
         3 if auto => { reg(&["delete", RUN, "/v", "AltRing", "/f"]); }
         3 => { let exe = format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()); reg(&["add", RUN, "/v", "AltRing", "/d", &exe, "/f"]); }
+        4 => check_updates(true),
+        5 => save("update_off", if setting("update_off") == 0 { 1 } else { 0 }),
         300..=305 => { save("lang", choice - 300); apply_language(); }
         _ => {}
     }
@@ -1001,6 +1175,8 @@ pub fn run() {
         TOAST.store(CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, wide("AltRingToast").as_ptr(), null(), WS_POPUP,
             0, 0, 320, draw::CARD as i32, null_mut(), null_mut(), wc.hInstance, null()) as isize, Relaxed);
         add_tray(hwnd);
+        MAIN.store(hwnd as isize, Relaxed);
+        schedule_update_check(20);
         SetTimer(hwnd, 1, 30, None);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

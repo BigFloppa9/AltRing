@@ -13,6 +13,7 @@ mod pdfshrink;
 mod pdfsign;
 mod photo;
 mod privacy;
+mod update;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
