@@ -9,6 +9,10 @@ pub struct Release {
     pub tag: String,
     /// прямая ссылка на exe выпуска; пусто, если в выпуске его нет
     pub url: String,
+    /// помечен на GitHub как пре-релиз
+    pub pre: bool,
+    /// короткий номер коммита, из которого сделан выпуск; пусто, если узнать не вышло
+    pub commit: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -45,19 +49,39 @@ pub fn parse_release(json: &str) -> Option<Release> {
         at = next;
         if u.to_lowercase().ends_with(".exe") && (url.is_empty() || u.contains("AltRing")) { url = u; }
     }
-    Some(Release { tag, url })
+    let pre = json.split("\"prerelease\"").nth(1).is_some_and(|v| v.trim_start_matches([':', ' ']).starts_with("true"));
+    Some(Release { tag, url, pre, commit: String::new() })
 }
 
-/// спрашивает GitHub о последнем выпуске; нет ответа - Offline, нет выпусков - Same
-pub fn check(current: &str) -> Check {
+fn get(path: &str, accept: &str) -> Option<String> {
     let program = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let out = quiet(program).args(["-sS", "-L", "-m", "12", "-A", "AltRing", "-H", "Accept: application/vnd.github+json", &url]).output();
-    let Ok(out) = out else { return Check::Offline };
-    if !out.status.success() || out.stdout.is_empty() { return Check::Offline; }
-    match parse_release(&String::from_utf8_lossy(&out.stdout)) {
-        Some(r) if is_newer(&r.tag, current) => Check::Newer(r),
-        _ => Check::Same,
+    let url = format!("https://api.github.com/repos/{REPO}/{path}");
+    let out = quiet(program).args(["-sS", "-L", "-m", "12", "-A", "AltRing", "-H", &format!("Accept: {accept}"), &url]).output().ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// стабильная ветка - последний обычный релиз; бета - самый свежий выпуск, будь то релиз или пре-релиз
+fn path(beta: bool) -> &'static str { if beta { "releases?per_page=1" } else { "releases/latest" } }
+
+/// последний выпуск выбранной ветки с номером коммита: Err - нет связи, Ok(None) - выпусков нет
+pub fn latest(beta: bool) -> Result<Option<Release>, ()> {
+    let json = get(path(beta), "application/vnd.github+json").ok_or(())?;
+    let Some(mut r) = parse_release(&json) else {
+        // превышен лимит запросов и подобное: это не «выпусков нет»
+        return if json.contains("rate limit") { Err(()) } else { Ok(None) };
+    };
+    if let Some(sha) = get(&format!("commits/{}", r.tag), "application/vnd.github.sha") {
+        if sha.len() >= 40 && sha.trim().chars().all(|c| c.is_ascii_hexdigit()) { r.commit = sha[..7].to_string(); }
+    }
+    Ok(Some(r))
+}
+
+/// есть ли выпуск новее установленной версии
+pub fn check(current: &str, beta: bool) -> Check {
+    match latest(beta) {
+        Err(()) => Check::Offline,
+        Ok(Some(r)) if is_newer(&r.tag, current) => Check::Newer(r),
+        Ok(_) => Check::Same,
     }
 }
 
@@ -103,6 +127,15 @@ mod tests {
         // выпусков нет или лимит запросов: тега в ответе нет
         assert!(parse_release(r#"{"message":"Not Found"}"#).is_none());
         assert_eq!(parse_release(r#"{"tag_name":"v2.0.0","assets":[]}"#).unwrap().url, "");
+    }
+
+    #[test]
+    fn beta_takes_any_newest_release() {
+        assert_eq!((path(false), path(true)), ("releases/latest", "releases?per_page=1"));
+        let list = r#"[{"tag_name":"v1.2.0","draft":false,"prerelease": true,"assets":[]}]"#;
+        assert!(parse_release(list).unwrap().pre);
+        assert!(!parse_release(r#"{"tag_name":"v1.1.0","prerelease":false}"#).unwrap().pre);
+        assert!(parse_release("[]").is_none());
     }
 
     #[test]

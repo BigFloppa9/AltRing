@@ -1,4 +1,4 @@
-use crate::{desktop, draw::{self, Arc, Center}, editor::{self, Cmd, Ed, Mode}, items::{self, t, Item}, media, pdfsign, photo::{outer, sector}, winrt};
+use crate::{desktop, draw::{self, Arc, Center}, editor::{self, Cmd, Ed, Mode}, items::{self, t, Item}, media, pdfsign, photo::{self, outer, sector}, settings, winrt};
 use windows::{core::implement, Win32::{Foundation::{HWND as ComWnd, POINTL}, System::{Com::*, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}}};
 use std::{collections::HashMap, mem::zeroed, path::PathBuf, ptr::{null, null_mut}, sync::{Mutex, OnceLock, atomic::Ordering::Relaxed}};
 use windows_sys::Win32::{Foundation::*, Globalization::GetUserDefaultUILanguage, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW, Power::*},
@@ -93,7 +93,7 @@ fn light() -> bool {
 
 /// настройки читаются заранее: вызов reg при открытии кольца и давал задержку
 fn refresh() {
-    std::thread::spawn(|| { let theme = setting("theme"); THEME.store(theme, Relaxed); PALETTE.store(match theme { 0 => usize::from(light()), 1 => 0, 2 => 1, 3 => 2, 4 => 3, _ => 4 }, Relaxed); ACCENT.store(setting("accent").min(7), Relaxed); MATERIAL.store(setting("material").min(2), Relaxed); let c = setting("accent_rgb"); if c != 0 { crate::icons::CUSTOM.store(c as u32, Relaxed); } });
+    std::thread::spawn(|| { let theme = setting("theme"); THEME.store(theme, Relaxed); PALETTE.store(match theme { 0 => usize::from(light()), 1 => 0, 2 => 1, 3 => 2, 4 => 3, _ => 4 }, Relaxed); ACCENT.store(setting("accent").min(7), Relaxed); MATERIAL.store(setting("material").min(2), Relaxed); draw::STYLE.store(setting("style").min(4), Relaxed); editor::REPLACE.store(setting("replace") != 0, Relaxed); let c = setting("accent_rgb"); if c != 0 { crate::icons::CUSTOM.store(c as u32, Relaxed); } });
 }
 
 /// кадр целиком уходит в окно: без мерцания, с прозрачностью по пикселям
@@ -122,7 +122,7 @@ unsafe fn present(hwnd: HWND, palette: usize) {
         let mark = |act: &str| match act.as_bytes() {
             b"awake" => s.awake,
             b"focus" => FOCUS.load(Relaxed) != 0,
-            [kind @ (b't' | b'a' | b'm'), n @ b'0'..=b'9'] => { let n = (n - b'0') as usize; match kind { b't' => THEME.load(Relaxed) == n, b'a' => ACCENT.load(Relaxed) == n, _ => MATERIAL.load(Relaxed) == n } }
+            [kind @ (b't' | b'a' | b'm' | b's'), n @ b'0'..=b'9'] => { let n = (n - b'0') as usize; match kind { b't' => THEME.load(Relaxed) == n, b'a' => ACCENT.load(Relaxed) == n, b'm' => MATERIAL.load(Relaxed) == n, _ => draw::STYLE.load(Relaxed) == n } }
             _ => false,
         };
         let marks: Vec<bool> = s.ring.iter().map(|i| mark(i.act)).collect();
@@ -136,8 +136,9 @@ unsafe fn present(hwnd: HWND, palette: usize) {
         const TK: [&str; 6] = ["t0", "t1", "t2", "t3", "t4", "t5"];
         const AK: [&str; 8] = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
         const MK: [&str; 3] = ["m0", "m1", "m2"];
+        const SK: [&str; 5] = ["s0", "s1", "s2", "s3", "s4"];
         let key = |i: &Item| if i.label == t("Файл") { "file" } else if i.label == t("Ещё") || i.label == t("Утилиты") { "more" }
-            else if i.act.is_empty() { match i.sub.first().map_or("", |c| c.act) { "t0" => TK[THEME.load(Relaxed).min(5)], "a0" => AK[ACCENT.load(Relaxed).min(7)], "m0" => MK[MATERIAL.load(Relaxed).min(2)], other => other } } else { i.act };
+            else if i.act.is_empty() { match i.sub.first().map_or("", |c| c.act) { "t0" => TK[THEME.load(Relaxed).min(5)], "a0" => AK[ACCENT.load(Relaxed).min(7)], "m0" => MK[MATERIAL.load(Relaxed).min(2)], "s0" => SK[draw::STYLE.load(Relaxed).min(4)], other => other } } else { i.act };
         let icons: Vec<&str> = s.ring.iter().map(key).collect();
         let sub_icons: Vec<&str> = s.open.map_or(Vec::new(), |o| s.ring[o].sub.iter().map(key).collect());
         let old_icons: Vec<&str> = s.leave.filter(|&o| o < s.ring.len()).map_or(Vec::new(), |o| s.ring[o].sub.iter().map(key).collect());
@@ -240,7 +241,7 @@ unsafe fn tick(hwnd: HWND) {
             if gone { ShowWindow(hwnd, SW_HIDE); } else { present(hwnd, PALETTE.load(Relaxed)); }
             return;
         }
-        if alt || win { s.up = 0; s.alpha = (s.alpha + ((dt / 0.22 * 255.0) as u32).max(1)).min(255); follow(hwnd, &mut s); drop(s); present(hwnd, PALETTE.load(Relaxed)); return; }
+        if alt || win { s.up = 0; s.alpha = (s.alpha + ((dt / 0.22 * 255.0) as u32).max(1)).min(255); follow(hwnd, &mut s); flow(&s, dt); drop(s); present(hwnd, PALETTE.load(Relaxed)); return; }
         s.up += (dt * 1000.0) as u32;
         if s.up > 180 {
             // действие выполняется сразу, кольцо гаснет плавно
@@ -251,6 +252,7 @@ unsafe fn tick(hwnd: HWND) {
         }
         return;
     }
+    if !visible { draw::flow(None, None, 1.0); }
     if !visible && alt && win && !mouse {
         // пустое нажатие, чтобы отпускание Win не открыло «Пуск»
         tap(&[0xE8]);
@@ -290,8 +292,15 @@ unsafe fn tick(hwnd: HWND) {
             });
         }
     }
+    flow(&s, dt);
     drop(s);
     present(hwnd, PALETTE.load(Relaxed));
+}
+
+/// «Жидкое»: капля перетекает к выбранному сектору
+fn flow(s: &State, dt: f32) {
+    let bubble = s.open.zip(s.sub).map(|(o, i)| { let (x, y) = photo::bubble(s.mid(o) as f64, i, s.ring[o].sub.len(), 1.0); (x as f32, y as f32) });
+    draw::flow(s.hover.or(s.open).map(|i| -90.0 + 360.0 / s.ring.len().max(1) as f32 * i as f32), bubble, dt);
 }
 
 /// нажать клавиши по очереди и отпустить в обратном порядке
@@ -325,10 +334,10 @@ unsafe fn quick(act: &str) {
         "a7" => {
             if let Some(c) = pick_color() { save("accent_rgb", c as usize); save("accent", 7); refresh(); }
         }
-        // тема, цвет и материал самого кольца
-        a if a.len() == 2 && matches!(a.as_bytes()[0], b't' | b'a' | b'm') => {
+        // тема, цвет, материал и стиль самого кольца
+        a if a.len() == 2 && matches!(a.as_bytes()[0], b't' | b'a' | b'm' | b's') => {
             let n = (a.as_bytes()[1] - b'0') as usize;
-            match a.as_bytes()[0] { b't' => save("theme", n), b'a' => save("accent", n), _ => save("material", n) }
+            match a.as_bytes()[0] { b't' => save("theme", n), b'a' => save("accent", n), b'm' => save("material", n), _ => save("style", n) }
             refresh();
         }
         _ => {}
@@ -357,7 +366,9 @@ unsafe extern "system" fn pick_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 
 // ---------- мини-редактор ----------
 const EDIT_OPEN: u32 = WM_APP + 3;
-const EDIT_REDRAW: u32 = WM_APP + 2;
+/// окна редакторов, ждущие перерисовки. Рисует таймер: у него самый низкий приоритет, поэтому щелчки и Esc
+/// обрабатываются раньше, даже если кадр на весь экран рисуется дольше, чем приходят новые
+static DIRTY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static PENDING: Mutex<Option<(PathBuf, Mode)>> = Mutex::new(None);
 /// открытые редакторы по окнам: несколько окон живут одновременно
 static ED: Mutex<Option<HashMap<isize, Ed>>> = Mutex::new(None);
@@ -365,7 +376,16 @@ static EDID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1)
 
 fn eds() -> std::sync::MutexGuard<'static, Option<HashMap<isize, Ed>>> { ED.lock().unwrap_or_else(|e| e.into_inner()) }
 fn with_ed<R>(raw: isize, f: impl FnOnce(&mut Ed) -> R) -> Option<R> { eds().as_mut()?.get_mut(&raw).map(f) }
-fn redraw(hwnd: isize) { unsafe { PostMessageW(hwnd as HWND, EDIT_REDRAW, 0, 0); } }
+fn redraw(hwnd: isize) {
+    let mut d = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+    if !d.contains(&hwnd) { d.push(hwnd); }
+}
+fn take_dirty(hwnd: isize) -> bool {
+    let mut d = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+    let n = d.len();
+    d.retain(|&h| h != hwnd);
+    d.len() != n
+}
 
 unsafe fn edit_draw(hwnd: HWND) {
     let Some(font) = FONT.get() else { return };
@@ -400,7 +420,7 @@ unsafe fn open_editor(file: PathBuf, mode: Mode) {
     edit_draw(hwnd);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
-    SetTimer(hwnd, 2, 40, None);
+    SetTimer(hwnd, 2, 30, None);
     let raw = hwnd as isize;
     std::thread::spawn(move || {
         let alive = |f: &mut dyn FnMut(&mut Ed)| { with_ed(raw, |e| if e.id == id { f(e); true } else { false }).unwrap_or(false) };
@@ -486,7 +506,7 @@ fn restart_audio(e: &mut Ed) {
     if !e.playing { return; }
     if let Some(mut c) = e.audio_child.take() { let _ = c.kill(); let _ = c.wait(); }
     let db = (e.mode == Mode::Volume).then_some(e.db);
-    if let Ok(c) = media::play_audio(&e.file, e.pos, (e.play_end - e.pos).max(0.3), db, e.play_track()) { e.audio_child = Some(c); }
+    if let Ok(c) = media::play_audio(&e.file, e.pos, (e.play_end - e.pos).max(0.3), db, e.play_track(), e.atracks) { e.audio_child = Some(c); }
     e.audio_at = Some(std::time::Instant::now());
     if e.audio || e.mode == Mode::Volume { e.clock = Some((std::time::Instant::now(), e.pos)); }
 }
@@ -517,7 +537,7 @@ fn toggle_play(raw: isize) {
         e.note.clear();
         e.clock = Some((std::time::Instant::now(), from));
         let db = (e.mode == Mode::Volume).then_some(e.db);
-        match media::play_audio(&e.file, from, to - from, db, e.play_track()) { Ok(c) => e.audio_child = Some(c), Err(_) => e.note = t("Нет ffplay").into() }
+        match media::play_audio(&e.file, from, to - from, db, e.play_track(), e.atracks) { Ok(c) => e.audio_child = Some(c), Err(_) => e.note = t("Нет ffplay").into() }
         (e.id, e.gen, e.file.clone(), from, to - from, e.aspect(), e.video && matches!(e.mode, Mode::Trim | Mode::Crop | Mode::Play))
     };
     let (id, gen, file, from, len, aspect, frames) = job;
@@ -557,11 +577,205 @@ fn toggle_play(raw: isize) {
     });
 }
 
+/// развернуть окно редактора почти на весь экран и обратно
+unsafe fn toggle_max(hwnd: HWND) {
+    // на весь экран: окно закрывает монитор целиком, вместе с панелью задач
+    let mut info: MONITORINFO = zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+    let (screen, area) = (info.rcMonitor, info.rcWork);
+    let placed = with_ed(hwnd as isize, |e| {
+        if e.big.is_some() { e.big = None; } else { e.big = Some(((screen.right - screen.left) as f32, (screen.bottom - screen.top) as f32)); }
+        let (w, h) = (e.width() as i32, e.height() as i32);
+        let (x, y) = if e.big.is_some() { (screen.left, screen.top) } else { (area.left + (area.right - area.left - w) / 2, (area.top + (area.bottom - area.top - h) / 2).max(area.top)) };
+        (x, y, w, h)
+    });
+    if let Some((x, y, w, h)) = placed {
+        let big = with_ed(hwnd as isize, |e| e.big.is_some()) == Some(true);
+        // стиль панели задач меняется только у скрытого окна
+        ShowWindow(hwnd, SW_HIDE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (WS_EX_LAYERED | if big { WS_EX_APPWINDOW } else { WS_EX_TOPMOST | WS_EX_TOOLWINDOW }) as isize);
+        SetWindowPos(hwnd, if big { HWND_NOTOPMOST } else { HWND_TOPMOST }, x, y, w, h, SWP_FRAMECHANGED);
+        edit_draw(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// снимки окон для миниатюр в панели задач: окно-заместитель, ширина, высота, RGBA без прозрачности
+static THUMBS: Mutex<Vec<(isize, u32, u32, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// 32-битная картинка для DWM из RGBA
+unsafe fn dib(w: u32, h: u32, rgba: &[u8]) -> HBITMAP {
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader = BITMAPINFOHEADER { biSize: 40, biWidth: w as i32, biHeight: -(h as i32), biPlanes: 1, biBitCount: 32, ..zeroed() };
+    let mut bits = null_mut();
+    let bitmap = CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if !bitmap.is_null() && !bits.is_null() {
+        let target = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        for (to, from) in target.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) { to.copy_from_slice(&[from[2], from[1], from[0], 255]); }
+    }
+    bitmap
+}
+
+/// свернуть: окно прячется, а в панели задач появляется отдельная кнопка с значком программы и миниатюрой окна
+unsafe fn minimize_editor(hwnd: HWND) {
+    let Some(font) = FONT.get() else { return };
+    let Some((title, shot)) = with_ed(hwnd as isize, |e| {
+        stop_play(e);
+        (format!("AltRing · {}", e.file.file_name().unwrap_or_default().to_string_lossy()), e.render(font, PALETTE.load(Relaxed), accent_rgb(), body()))
+    }) else { return };
+    // снимок окна поверх тёмной подложки (у окна скруглённые прозрачные углы)
+    let (sw, sh) = (shot.width(), shot.height());
+    let mut rgba = Vec::with_capacity((sw * sh * 4) as usize);
+    for px in shot.pixels() {
+        let c = px.demultiply();
+        let a = c.alpha() as u32;
+        for (v, bg) in [(c.red(), 22u32), (c.green(), 24), (c.blue(), 30)] { rgba.push(((v as u32 * a + bg * (255 - a)) / 255) as u8); }
+        rgba.push(255);
+    }
+    ShowWindow(hwnd, SW_HIDE);
+    let proxy = CreateWindowExW(WS_EX_APPWINDOW, wide("AltRingTask").as_ptr(), wide(&title).as_ptr(), WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 360, 120, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+    SetWindowLongPtrW(proxy, GWLP_USERDATA, hwnd as isize);
+    THUMBS.lock().unwrap_or_else(|e| e.into_inner()).push((proxy as isize, sw, sh, rgba));
+    // миниатюру и просмотр рисуем сами, иначе панель задач показывает пустую серую плашку
+    let on: i32 = 1;
+    for attr in [7, 10] { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(proxy, attr, (&on as *const i32).cast(), 4); }
+    ShowWindow(proxy, SW_SHOWMINNOACTIVE);
+}
+
+/// кнопка в панели задач: щелчок возвращает окно редактора (оно снова поверх всех), закрытие отменяет работу
+unsafe extern "system" fn task_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let editor_hwnd = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HWND;
+    let restore = |hwnd: HWND| {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+        if !editor_hwnd.is_null() && IsWindow(editor_hwnd) != 0 {
+            ShowWindow(editor_hwnd, SW_SHOW);
+            SetForegroundWindow(editor_hwnd);
+            edit_draw(editor_hwnd);
+        }
+    };
+    match msg {
+        // WM_DWMSENDICONICTHUMBNAIL: миниатюра над кнопкой в панели задач; в lParam старшее слово - наибольшая ширина, младшее - высота
+        0x0323 => {
+            let (mw, mh) = (((l >> 16) & 0xFFFF) as u32, (l & 0xFFFF) as u32);
+            let shot = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|t| t.0 == hwnd as isize).map(|t| (t.1, t.2, t.3.clone()));
+            if let (Some((sw, sh, rgba)), true) = (shot, mw > 0 && mh > 0) {
+                let k = (mw as f32 / sw as f32).min(mh as f32 / sh as f32).min(1.0);
+                let (tw, th) = (((sw as f32 * k) as u32).max(1), ((sh as f32 * k) as u32).max(1));
+                if let Some(img) = image::RgbaImage::from_raw(sw, sh, rgba) {
+                    let small = image::imageops::thumbnail(&img, tw, th);
+                    let bitmap = dib(tw, th, small.as_raw());
+                    windows_sys::Win32::Graphics::Dwm::DwmSetIconicThumbnail(hwnd, bitmap, 0);
+                    DeleteObject(bitmap as _);
+                }
+            }
+            0
+        }
+        // WM_DWMSENDICONICLIVEPREVIEWBITMAP: просмотр окна при наведении на миниатюру
+        0x0326 => {
+            let shot = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|t| t.0 == hwnd as isize).map(|t| (t.1, t.2, t.3.clone()));
+            if let Some((sw, sh, rgba)) = shot {
+                let bitmap = dib(sw, sh, &rgba);
+                windows_sys::Win32::Graphics::Dwm::DwmSetIconicLivePreviewBitmap(hwnd, bitmap, null(), 0);
+                DeleteObject(bitmap as _);
+            }
+            0
+        }
+        WM_DESTROY => { THUMBS.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| t.0 != hwnd as isize); DefWindowProcW(hwnd, msg, w, l) }
+        WM_SYSCOMMAND if (w & 0xFFF0) == SC_RESTORE as usize => { restore(hwnd); 0 }
+        WM_SIZE if w as u32 == SIZE_RESTORED || w as u32 == SIZE_MAXIMIZED => { restore(hwnd); 0 }
+        WM_CLOSE => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+            if !editor_hwnd.is_null() && IsWindow(editor_hwnd) != 0 { DestroyWindow(editor_hwnd); }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+/// готовый результат редактора отправляется туда, куда выбрано
+fn deliver(id: u32, to: editor::Save, file: &std::path::Path, out: PathBuf, name: String) {
+    let (title, out) = match to {
+        editor::Save::Copy => { desktop::settle(file, std::slice::from_ref(&out)); ("Готово", out) }
+        editor::Save::Replace => swap(file, &out),
+        editor::Save::Clip => {
+            // результат не остаётся рядом с исходным: он переезжает во временную папку и кладётся в буфер
+            let dir = std::env::temp_dir().join("AltRing").join(format!("clip{id}_{}", now_secs()));
+            let kept = dir.join(file.with_extension(out.extension().unwrap_or_default()).file_name().unwrap_or_default());
+            let moved = std::fs::create_dir_all(&dir).is_ok() && (std::fs::rename(&out, &kept).is_ok() || std::fs::copy(&out, &kept).is_ok_and(|_| std::fs::remove_file(&out).is_ok()));
+            let result = if moved { kept } else { out };
+            (if unsafe { copy_to_clipboard(&result) } { "В буфере обмена" } else { "Буфер обмена занят" }, result)
+        }
+    };
+    card(Some(id), t(title).into(), name, Some(out), false);
+}
+
+/// замена исходного результатом; прежний файл - в корзину
+fn swap(file: &std::path::Path, out: &std::path::Path) -> (&'static str, PathBuf) {
+    let at = desktop::position(file);
+    let (now, recycled) = media::replace(file, out, |f| unsafe { recycle(f) });
+    if let Some(at) = at { desktop::put(&now, at); }
+    (if recycled { "Готово" } else { "Прежний файл оставлен" }, now)
+}
+
+unsafe fn recycle(file: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let from: Vec<u16> = file.as_os_str().encode_wide().chain([0, 0]).collect();
+    // файл может ещё держать проигрыватель, поэтому несколько попыток
+    for _ in 0..4 {
+        let mut op: SHFILEOPSTRUCTW = zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        // там, где корзины нет (сетевой диск), Windows переспросит, прежде чем удалить насовсем
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+        if SHFileOperationW(&mut op) == 0 { return op.fAnyOperationsAborted == 0 && !file.exists(); }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    false
+}
+
+/// в буфер кладётся файл (вставляется в папку или чат), а у картинки ещё и само изображение
+unsafe fn copy_to_clipboard(file: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let global = |bytes: &[u8]| {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        if !h.is_null() {
+            let p = GlobalLock(h) as *mut u8;
+            if !p.is_null() { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()); GlobalUnlock(h); }
+        }
+        h
+    };
+    // DROPFILES: смещение списка 20 байт, точка и флаги нулевые, в конце признак UTF-16
+    let mut drop: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    drop.extend(file.as_os_str().encode_wide().chain([0, 0]).flat_map(u16::to_le_bytes));
+    let picture = (media::kind(&[file.to_path_buf()]) == 0).then(|| image::open(file).ok()).flatten().map(|i| {
+        let img = i.to_rgba8();
+        let mut dib: Vec<u8> = Vec::with_capacity(40 + img.len());
+        for v in [40u32, img.width(), img.height(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0] { dib.extend(v.to_le_bytes()); }
+        // строки снизу вверх, порядок BGRA
+        for row in img.rows().rev() { for p in row { dib.extend([p[2], p[1], p[0], p[3]]); } }
+        dib
+    });
+    if OpenClipboard(MAIN.load(Relaxed) as HWND) == 0 { return false; }
+    EmptyClipboard();
+    let mut ok = !SetClipboardData(15 /* CF_HDROP */, global(&drop) as _).is_null();
+    if let Some(dib) = picture { ok |= !SetClipboardData(8 /* CF_DIB */, global(&dib) as _).is_null(); }
+    CloseClipboard();
+    ok
+}
+
 unsafe fn editor_cmd(hwnd: HWND, cmd: Cmd) {
     match cmd {
         Cmd::Close => { DestroyWindow(hwnd); }
         Cmd::Play => toggle_play(hwnd as isize),
-        Cmd::Save => {
+        Cmd::Maximize => toggle_max(hwnd),
+        Cmd::Minimize => minimize_editor(hwnd),
+        Cmd::Save(to) => {
             let Some(mut e) = eds().as_mut().and_then(|m| m.remove(&(hwnd as isize))) else { return };
             stop_play(&mut e);
             DestroyWindow(hwnd);
@@ -585,7 +799,7 @@ unsafe fn editor_cmd(hwnd: HWND, cmd: Cmd) {
                 };
                 media::finish(id);
                 match result {
-                    Ok(out) => { desktop::settle(&file, std::slice::from_ref(&out)); card(Some(id), t("Готово").into(), name, Some(out), false); }
+                    Ok(out) => deliver(id, to, &file, out, name),
                     Err(e) => { card(Some(id), e.to_string().chars().take(36).collect(), name, Some(file), false); }
                 }
             });
@@ -645,7 +859,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_CHAR => { if let Some(c) = char::from_u32(w as u32) { touch(&mut |e| { e.typed(c); None }); } None }
         WM_TIMER => {
             // кадры видео приходят сами; по таймеру идёт только линия у звука
-            let mut redraw_now = false;
+            let mut redraw_now = take_dirty(hwnd as isize);
             // другая страница PDF подгружается в фоне; если пользователь успел перелистнуть ещё раз, старый результат отбрасывается
             let page = with_ed(hwnd as isize, |e| e.reload.take().map(|p| (e.id, e.file.clone(), p))).flatten();
             if let Some((id, file, pg)) = page {
@@ -660,6 +874,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     redraw(raw);
                 });
             }
+            if with_ed(hwnd as isize, |e| e.animating()) == Some(true) { redraw_now = true; }
             with_ed(hwnd as isize, |e| {
                 if e.playing && (e.audio || e.mode == Mode::Volume) {
                     let finished = e.audio_child.as_mut().map_or(true, |c| c.try_wait().map_or(true, |s| s.is_some()));
@@ -670,7 +885,6 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             if !redraw_now { return 0; }
             None
         }
-        EDIT_REDRAW => None,
         WM_DESTROY => {
             if let Some(mut e) = eds().as_mut().and_then(|m| m.remove(&(hwnd as isize))) { stop_play(&mut e); }
             return DefWindowProcW(hwnd, msg, w, l);
@@ -790,20 +1004,17 @@ fn ask_card(title: String, line: String) {
 fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn skipped_tag() -> String { std::fs::read_to_string(media::data_dir().join("update_skip")).unwrap_or_default().trim().to_string() }
 
-/// проверка обновлений в фоне. Автоматическая молчит, если сети нет, версия та же или это предложение уже отклонено;
-/// ручная отвечает всегда
-fn check_updates(manual: bool) {
+/// автоматическая проверка в фоне: молчит, если сети нет, версия та же или это предложение уже отклонено
+fn check_updates() {
     std::thread::spawn(move || {
         let current = env!("CARGO_PKG_VERSION");
-        match update::check(current) {
+        match update::check(current, setting("beta") != 0) {
             update::Check::Newer(r) => {
-                if !manual && skipped_tag() == r.tag { return; }
+                if skipped_tag() == r.tag { return; }
                 let title = format!("{} {}", t("Обновление"), r.tag);
                 *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                 ask_card(title, t("Установить сейчас?").into());
             }
-            update::Check::Same if manual => { card(None, t("Установлена последняя версия").into(), format!("AltRing v{current}"), None, false); }
-            update::Check::Offline if manual => { card(None, t("Нет соединения с сайтом").into(), t("Проверьте подключение к интернету").into(), None, false); }
             _ => {}
         }
     });
@@ -816,7 +1027,7 @@ fn schedule_update_check(delay: u64) {
         if setting("update_off") != 0 { return; }
         let until = setting("update_snooze") as u64;
         if until > now_secs() { schedule_update_check(until - now_secs()); return; }
-        check_updates(false);
+        check_updates();
     });
 }
 
@@ -971,7 +1182,18 @@ fn start(files: Vec<PathBuf>, act: &'static str) {
         let clock = std::time::Instant::now();
         // что лежало на рабочем столе до работы: новые файлы потом встанут рядом с исходным
         let desk = files.first().and_then(|f| f.parent()).filter(|p| desktop::is_desktop(p)).map(|p| (p.to_path_buf(), listing(p)));
-        let errors = media::run(&files, act, folder.as_deref());
+        let kind = media::kind(&files);
+        let replacing = setting("replace") != 0 && media::replaces(act, kind);
+        let mut kept_copy = false;
+        let errors = if replacing {
+            // по одному файлу: у каждого результата свой исходный
+            files.iter().flat_map(|f| {
+                photo::take_out();
+                let errors = media::run(std::slice::from_ref(f), act, None);
+                if let (true, Some(out)) = (errors.is_empty(), photo::take_out()) { kept_copy |= out.exists() && swap(f, &out).0 != "Готово"; }
+                errors
+            }).collect()
+        } else { media::run(&files, act, folder.as_deref()) };
         media::finish(job);
         if let (Some((dir, before)), Some(origin)) = (desk, files.first()) {
             let new: Vec<PathBuf> = listing(&dir).into_iter().filter(|p| !before.contains(p)).collect();
@@ -984,6 +1206,8 @@ fn start(files: Vec<PathBuf>, act: &'static str) {
             card(id, message.chars().take(36).collect(), if file.is_empty() { name } else { file.clone() }, first, false);
             let log: Vec<String> = errors.iter().map(|(f, m)| format!("{f}: {m}")).collect();
             let _ = std::fs::write(std::env::temp_dir().join("AltRing-errors.log"), log.join("\r\n"));
+        } else if kept_copy {
+            card(id, t("Прежний файл оставлен").into(), name, first, false);
         } else if id.is_some() || (clock.elapsed().as_secs() >= 4 && matches!(media::kind(&files), 0 | 3 | 5)) {
             card(id, t("Готово").into(), name, first, false);
         }
@@ -1088,24 +1312,141 @@ fn reg(args: &[&str]) -> bool {
     std::process::Command::new("reg").args(args).creation_flags(0x0800_0000).output().is_ok_and(|o| o.status.success())
 }
 
-/// пункты с кружочками; номер = base + индекс
-unsafe fn radio(parent: HMENU, title: &str, base: usize, names: &[&str], current: usize) {
-    let menu = CreatePopupMenu();
-    for (i, name) in names.iter().enumerate() { AppendMenuW(menu, MF_STRING, base + i, wide(t(name)).as_ptr()); }
-    CheckMenuRadioItem(menu, base as u32, (base + names.len() - 1) as u32, (base + current.min(names.len() - 1)) as u32, MF_BYCOMMAND);
-    AppendMenuW(parent, MF_POPUP, menu as usize, wide(title).as_ptr());
+use std::time::{Duration, Instant};
+static SETTINGS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// ход ручной проверки: переживает закрытие окна, поэтому паузу нельзя обойти, открыв его заново
+#[derive(Default)]
+struct Manual { busy: bool, asked: Option<Instant>, answer: Option<Result<Option<update::Release>, ()>>, pressed: bool }
+static MANUAL: Mutex<Manual> = Mutex::new(Manual { busy: false, asked: None, answer: None, pressed: false });
+/// пауза между нажатиями: у GitHub без входа всего 60 запросов в час
+const CHECK_PAUSE: u64 = 10;
+
+fn manual() -> std::sync::MutexGuard<'static, Manual> { MANUAL.lock().unwrap_or_else(|e| e.into_inner()) }
+
+fn ask_site() {
+    let mut m = manual();
+    if m.busy || m.asked.is_some_and(|a| a.elapsed().as_secs() < CHECK_PAUSE) { return; }
+    (m.busy, m.asked, m.answer) = (true, Some(Instant::now()), None);
+    let beta = setting("beta") != 0;
+    std::thread::spawn(move || {
+        let answer = update::latest(beta);
+        let mut m = manual();
+        (m.busy, m.answer, m.asked) = (false, Some(answer), Some(Instant::now()));
+    });
 }
 
-/// сверху вниз: язык (с выбранным в названии), автозапуск, выход
+fn settings_values() -> settings::Values {
+    use settings::Button;
+    let mut v = settings::Values { lang: setting("lang").min(5), replace: setting("replace") != 0, auto_update: setting("update_off") == 0, beta: setting("beta") != 0, ..Default::default() };
+    let m = manual();
+    v.pressed = m.pressed;
+    let since = m.asked.map_or(Duration::MAX, |a| a.elapsed());
+    v.button = if m.busy { Button::Busy(since.as_secs_f32() * 7.0) } else if since.as_secs() < CHECK_PAUSE { Button::Wait(CHECK_PAUSE - since.as_secs()) } else { Button::Ready };
+    match &m.answer {
+        Some(Err(())) => { v.verdict = t("Нет соединения с сайтом").into(); v.found = t("Проверьте подключение к интернету").into(); }
+        Some(Ok(None)) => v.verdict = t("Выпусков на сайте нет").into(),
+        Some(Ok(Some(r))) => {
+            let newer = update::is_newer(&r.tag, env!("CARGO_PKG_VERSION"));
+            v.verdict = t(if newer { "Доступно обновление" } else { "Новой версии нет" }).into();
+            v.found = format!("{} · {}", r.tag, t(if r.pre { "пре-релиз" } else { "релиз" }));
+            if !r.commit.is_empty() { v.found += &format!(" · {} {}", t("коммит"), r.commit); }
+            // выпуск с тем же номером версии тоже можно поставить: сборка на сайте могла обновиться
+            v.install = t(if newer { "Обновить" } else { "Установить заново" }).into();
+        }
+        None => {}
+    }
+    v
+}
+
+fn settings_scale() -> f32 {
+    unsafe {
+        let dc = GetDC(null_mut());
+        let dpi = GetDeviceCaps(dc, LOGPIXELSY as _);
+        ReleaseDC(null_mut(), dc);
+        settings::scale(dpi, GetSystemMetrics(SM_CYSCREEN))
+    }
+}
+
+unsafe fn settings_draw(hwnd: HWND) {
+    let Some(font) = FONT.get() else { return };
+    blit(hwnd, &settings::render(font, &settings_values(), PALETTE.load(Relaxed), accent_rgb(), settings_scale()), 255);
+}
+
+/// окно настроек одно: повторный вызов выводит его вперёд
+unsafe fn open_settings() {
+    let old = SETTINGS.load(Relaxed) as HWND;
+    if !old.is_null() && IsWindow(old) != 0 { SetForegroundWindow(old); return; }
+    let mut area: RECT = zeroed();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+    let k = settings_scale();
+    let (w, h) = ((settings::W * k).round() as i32, (settings::H * k).round() as i32);
+    let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, wide("AltRingSettings").as_ptr(), null(), WS_POPUP,
+        area.left + (area.right - area.left - w) / 2, (area.top + (area.bottom - area.top - h) / 2).max(area.top), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+    SETTINGS.store(hwnd as isize, Relaxed);
+    manual().pressed = false;
+    settings_draw(hwnd);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    // для крутящегося индикатора и отсчёта паузы
+    SetTimer(hwnd, 3, 50, None);
+}
+
+unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let k = settings_scale();
+    let (x, y) = ((l as i16) as f32, ((l >> 16) as i16) as f32);
+    match msg {
+        WM_NCHITTEST => {
+            let mut r: RECT = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            return if settings::caption((x - r.left as f32) / k, (y - r.top as f32) / k) { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+        }
+        WM_KEYDOWN if w as u16 == VK_ESCAPE => { DestroyWindow(hwnd); }
+        WM_TIMER => {
+            // перерисовываем, только пока что-то меняется
+            let moving = manual().asked.is_some_and(|a| a.elapsed().as_secs() <= CHECK_PAUSE) || manual().busy;
+            if moving { settings_draw(hwnd); }
+        }
+        WM_LBUTTONUP => {
+            if std::mem::take(&mut manual().pressed) { ReleaseCapture(); settings_draw(hwnd); }
+        }
+        WM_LBUTTONDOWN => {
+            use settings::Act;
+            match settings::hit(x / k, y / k) {
+                Some(Act::Close) => { DestroyWindow(hwnd); return 0; }
+                Some(Act::Lang(i)) => { save("lang", i); apply_language(); }
+                Some(Act::Replace) => { let on = setting("replace") == 0; save("replace", usize::from(on)); editor::REPLACE.store(on, Relaxed); }
+                Some(Act::AutoUpdate) => save("update_off", usize::from(setting("update_off") == 0)),
+                // другая ветка - прежний ответ больше не о ней
+                Some(Act::Beta) => { save("beta", usize::from(setting("beta") == 0)); let mut m = manual(); if !m.busy { m.answer = None; } }
+                Some(Act::Check) => {
+                    ask_site();
+                    if manual().busy { manual().pressed = true; SetCapture(hwnd); }
+                }
+                Some(Act::Install) => {
+                    let found = match &manual().answer { Some(Ok(Some(r))) => Some(r.clone()), _ => None };
+                    if let Some(r) = found {
+                        *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        DestroyWindow(hwnd);
+                        install_update();
+                    }
+                    return 0;
+                }
+                None => return 0,
+            }
+            settings_draw(hwnd);
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+/// в трее только частое: настройки, автозапуск, выход
 unsafe fn tray_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
-    let names = ["Системный", "Русский", "English", "Español", "Deutsch", "Français"];
-    let current = setting("lang").min(5);
-    radio(menu, &format!("{}: {}", t("Язык"), t(names[current])), 300, &names, current);
+    AppendMenuW(menu, MF_STRING, 2, wide(t("Настройки")).as_ptr());
     let auto = reg(&["query", RUN, "/v", "AltRing"]);
     AppendMenuW(menu, if auto { MF_CHECKED } else { MF_UNCHECKED }, 3, wide(t("Запускать вместе с Windows")).as_ptr());
-    AppendMenuW(menu, MF_STRING, 4, wide(t("Проверить обновления")).as_ptr());
-    AppendMenuW(menu, if setting("update_off") == 0 { MF_CHECKED } else { MF_UNCHECKED }, 5, wide(t("Проверять обновления автоматически")).as_ptr());
     AppendMenuW(menu, MF_STRING, 1, wide(t("Выход")).as_ptr());
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -1114,11 +1455,9 @@ unsafe fn tray_menu(hwnd: HWND) {
     DestroyMenu(menu);
     match choice {
         1 => { Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd)); PostQuitMessage(0); }
+        2 => open_settings(),
         3 if auto => { reg(&["delete", RUN, "/v", "AltRing", "/f"]); }
         3 => { let exe = format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()); reg(&["add", RUN, "/v", "AltRing", "/d", &exe, "/f"]); }
-        4 => check_updates(true),
-        5 => save("update_off", if setting("update_off") == 0 { 1 } else { 0 }),
-        300..=305 => { save("lang", choice - 300); apply_language(); }
         _ => {}
     }
 }
@@ -1129,6 +1468,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_SETTINGCHANGE => refresh(),
         EDIT_OPEN => { let job = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take(); if let Some((f, m)) = job { open_editor(f, m); } }
         TRAY if l as u32 == WM_RBUTTONUP => tray_menu(hwnd),
+        TRAY if l as u32 == WM_LBUTTONUP => open_settings(),
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     0
@@ -1161,7 +1501,7 @@ pub fn run() {
             0, 0, 480, 480, null_mut(), null_mut(), wc.hInstance, null());
         let target: IDropTarget = Target(hwnd).into();
         let _ = RegisterDragDrop(ComWnd(hwnd as _), &target);
-        for (name, handler) in [("AltRingToast", toast_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), ("AltRingPin", pin_proc), ("AltRingPick", pick_proc), ("AltRingEdit", edit_proc), ("AltRingFocus", plain_proc)] {
+        for (name, handler) in [("AltRingToast", toast_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), ("AltRingPin", pin_proc), ("AltRingPick", pick_proc), ("AltRingEdit", edit_proc), ("AltRingTask", task_proc), ("AltRingSettings", settings_proc), ("AltRingFocus", plain_proc)] {
             let name = wide(name);
             let mut extra: WNDCLASSW = zeroed();
             extra.lpfnWndProc = Some(handler);
@@ -1170,6 +1510,7 @@ pub fn run() {
             extra.hCursor = wc.hCursor;
             extra.style = CS_DBLCLKS;
             if name == wide("AltRingFocus") { extra.hbrBackground = GetStockObject(BLACK_BRUSH) as HBRUSH; }
+            if name == wide("AltRingTask") { extra.hIcon = wc.hIcon; }
             RegisterClassW(&extra);
         }
         TOAST.store(CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, wide("AltRingToast").as_ptr(), null(), WS_POPUP,

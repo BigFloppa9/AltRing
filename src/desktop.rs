@@ -16,12 +16,16 @@ pub fn free_cell(occupied: &[(i32, i32)], origin: (i32, i32), step: (i32, i32), 
 }
 
 #[cfg(windows)]
-pub use win::{is_desktop, settle};
+pub use win::{is_desktop, position, put, settle};
 
 #[cfg(not(windows))]
 pub fn is_desktop(_: &Path) -> bool { false }
 #[cfg(not(windows))]
 pub fn settle(_: &Path, _: &[PathBuf]) {}
+#[cfg(not(windows))]
+pub fn position(_: &Path) -> Option<(i32, i32)> { None }
+#[cfg(not(windows))]
+pub fn put(_: &Path, _: (i32, i32)) {}
 
 #[cfg(windows)]
 mod win {
@@ -98,6 +102,34 @@ mod win {
         ILFree(Some(o_abs));
         ILFree(Some(n_abs));
         result
+    }
+
+    /// где на рабочем столе лежит значок файла (None - файл не на рабочем столе)
+    pub fn position(file: &Path) -> Option<(i32, i32)> {
+        if !is_desktop(file.parent()?) { return None; }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let v = view().ok()?;
+            let (abs, item) = pidl(file)?;
+            let at = v.GetItemPosition(item).ok();
+            ILFree(Some(abs));
+            at.map(|p| (p.x, p.y))
+        }
+    }
+
+    /// поставить значок на заданное место (после замены файла он иначе уезжает в свободную клетку)
+    pub fn put(file: &Path, at: (i32, i32)) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let (Ok(v), Some((abs, item))) = (view(), pidl(file)) else { return };
+            // Проводник замечает перемены не сразу и может переставить значок ещё раз
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let pt = POINT { x: at.0, y: at.1 };
+                if v.GetItemPosition(item).is_ok_and(|p| p != pt) { let _ = v.SelectAndPositionItems(1, &item, Some(&pt), 0x80); }
+            }
+            ILFree(Some(abs));
+        }
     }
 
     /// новые файлы на рабочем столе встают рядом с origin; вызывается из рабочего потока

@@ -237,9 +237,14 @@ pub fn audio_tracks(f: &Path) -> usize {
 
 /// какие потоки брать: первое видео и выбранная дорожка (None - все дорожки по порядку).
 /// Без явного выбора ffmpeg берёт дорожку с наибольшим числом каналов (часто микрофон), а плееры - первую
-fn stream_maps(track: Option<usize>) -> Vec<String> {
+fn stream_maps(track: Option<usize>, count: usize) -> Vec<String> {
     let audio = match track { Some(n) => format!("0:a:{n}"), None => "0:a?".to_string() };
-    ["-map", "0:v:0?", "-map", &audio].map(String::from).to_vec()
+    let mut args: Vec<String> = ["-map", "0:v:0?", "-map", &audio].map(String::from).to_vec();
+    // «по умолчанию» отмечается первая дорожка результата, остальные снимаются: плееры слушают отмеченную,
+    // а в исходном файле отметка могла стоять на микрофоне
+    let out = if track.is_some() { 1 } else { count };
+    for i in 0..out { args.extend(["-disposition:a:".to_string() + &i.to_string(), if i == 0 { "default".into() } else { "0".into() }]); }
+    args
 }
 
 /// размер кадра видео в пикселях (из сведений ffmpeg; с учётом поворота экрана)
@@ -262,7 +267,7 @@ fn ff(tool: &Path, input: &Path, opts: &str, out: &Path) -> Result<(), Box<dyn E
     let mut c = quiet(tool);
     c.args(["-loglevel", "error", "-n", "-i"]).arg(input);
     // видео сохраняет все дорожки звука в исходном порядке, если вызывающий не выбрал потоки сам
-    if kind(&[input.to_path_buf()]) == 1 && !opts.split(' ').any(|o| matches!(o, "-map" | "-vn" | "-an")) { c.args(stream_maps(None)); }
+    if kind(&[input.to_path_buf()]) == 1 && !opts.split(' ').any(|o| matches!(o, "-map" | "-vn" | "-an")) { c.args(stream_maps(None, audio_tracks(input))); }
     c.args(opts.split(' '));
     let tmp = staged(out);
     if run_progress(c, &tmp, total)?.success() { return settle_file(&tmp, out); }
@@ -365,7 +370,7 @@ fn one(f: &Path, act: &str, folder: Option<&Path>) -> Result<(), Box<dyn Error>>
             let out = free_path(f, &format!("_{}mb", &act[2..]), "mp4");
             let opts = format!("-vf scale=trunc(iw/2)*2:trunc(ih/2)*2 -c:v {codec} -b:v {rate} -maxrate {rate} -bufsize {} -pix_fmt yuv420p -c:a aac -b:a 96k", rate * 2);
             let mut c = quiet(&tool);
-            c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(None)).args(opts.split(' '));
+            c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(None, audio_tracks(f))).args(opts.split(' '));
             let tmp = staged(&out);
             if !run_progress(c, &tmp, secs)?.success() {
                 let _ = std::fs::remove_file(&tmp);
@@ -600,6 +605,41 @@ fn qr(f: &Path) -> Result<(), Box<dyn Error>> {
     clipboard(&decode_qr(&image::open(f)?.to_luma8()).ok_or("QR-код не найден или повреждён")?)
 }
 
+/// действия, результат которых может занять место исходного файла (настройка «Заменять оригинал»):
+/// только те, где получается файл того же вида и исходный целиком в него перешёл
+pub fn replaces(act: &str, kind: usize) -> bool {
+    match kind {
+        0 => matches!(act, "jpg" | "png" | "webp" | "shrink" | "75" | "50" | "25" | "rot" | "rotl" | "rot180" | "bg" | "clean") || act.starts_with("f_") || act.starts_with("fr"),
+        1 => matches!(act, "mp4" | "h264" | "hevc" | "av1" | "mb10" | "mb25" | "mb50" | "x05" | "x15" | "x2" | "mute" | "norm"),
+        2 => matches!(act, "mp3" | "wav" | "m4a" | "flac" | "small" | "x05" | "x15" | "x2" | "norm"),
+        4 => matches!(act, "prot" | "pcomp" | "pgrev"),
+        _ => false,
+    }
+}
+
+/// «Сохранить» с заменой: результат получает имя исходного, прежний файл уходит в корзину (recycle).
+/// Убирается прежний файл только после того, как новый уже стоит на месте, поэтому ни на одном шаге файл не пропадает.
+/// Возвращает, где теперь результат и ушёл ли прежний файл в корзину
+pub fn replace(original: &Path, out: &Path, recycle: impl FnOnce(&Path) -> bool) -> (PathBuf, bool) {
+    let ready = out != original && out.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+    if !ready { return (out.to_path_buf(), false); }
+    let ext = out.extension().unwrap_or_default();
+    if !original.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        // другое расширение - другое имя: прежний файл не мешает
+        let target = original.with_extension(ext);
+        let now = if !target.exists() && std::fs::rename(out, &target).is_ok() { target } else { out.to_path_buf() };
+        return (now, recycle(original));
+    }
+    // то же имя: прежний файл отходит в сторону под пометкой и в корзине лежит под ней же
+    let old = crate::photo::free_path(original, " (прежний)", &original.extension().unwrap_or_default().to_string_lossy());
+    if std::fs::rename(original, &old).is_err() { return (out.to_path_buf(), false); }
+    if std::fs::rename(out, original).is_err() {
+        let _ = std::fs::rename(&old, original);
+        return (out.to_path_buf(), false);
+    }
+    (original.to_path_buf(), recycle(&old))
+}
+
 pub fn has_undo(dir: &Path) -> bool { dir.join(".altring-undo.tsv").exists() }
 
 pub fn run(files: &[PathBuf], act: &str, folder: Option<&Path>) -> Vec<(String, String)> {
@@ -659,12 +699,55 @@ fn player() -> Option<PathBuf> {
     Some(match tool.parent().filter(|p| !p.as_os_str().is_empty()) { Some(p) => p.join("ffplay.exe"), None => PathBuf::from("ffplay") })
 }
 
-/// звук фрагмента без окна (ffplay из пакета ffmpeg); db - громкость для предпросмотра
-pub fn play_audio(f: &Path, start: f64, len: f64, db: Option<f32>, track: usize) -> std::io::Result<std::process::Child> {
-    let mut c = quiet(player().ok_or_else(|| std::io::Error::other("ffmpeg"))?);
-    c.args(["-loglevel", "quiet", "-nodisp", "-vn", "-autoexit", "-ast"]).arg(format!("a:{track}")).arg("-ss").arg(format!("{start:.3}")).arg("-t").arg(format!("{len:.3}"));
+/// процессы проигрывания привязаны к AltRing: если его завершить (даже через диспетчер задач), Windows закроет и их
+#[cfg(windows)]
+fn tie(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+    static JOB_OBJECT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let job = *JOB_OBJECT.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of_val(&info) as u32);
+        job as usize
+    });
+    unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _); }
+}
+#[cfg(not(windows))]
+fn tie(_: &std::process::Child) {}
+
+/// все дорожки фрагмента, сведённые в один поток wav (ffplay сам играет только одну дорожку)
+fn mix_args(f: &Path, start: f64, len: f64, db: Option<f32>, tracks: usize) -> Vec<std::ffi::OsString> {
+    let inputs: String = (0..tracks).map(|i| format!("[0:a:{i}]")).collect();
+    let gain = db.map_or(String::new(), |db| format!(",volume={db:.1}dB"));
+    let mut a: Vec<std::ffi::OsString> = ["-loglevel", "quiet", "-ss"].map(Into::into).into();
+    a.extend([format!("{start:.3}").into(), "-t".into(), format!("{len:.3}").into(), "-i".into(), f.into()]);
+    a.extend(["-filter_complex".into(), format!("{inputs}amix=inputs={tracks}:normalize=0{gain}[a]").into()]);
+    a.extend(["-map", "[a]", "-f", "wav", "-"].map(Into::into));
+    a
+}
+
+/// звук фрагмента без окна (ffplay из пакета ffmpeg); db - громкость для предпросмотра;
+/// track None при нескольких дорожках - все сразу
+pub fn play_audio(f: &Path, start: f64, len: f64, db: Option<f32>, track: Option<usize>, tracks: usize) -> std::io::Result<std::process::Child> {
+    let missing = || std::io::Error::other("ffmpeg");
+    let mut c = quiet(player().ok_or_else(missing)?);
+    c.args(["-loglevel", "quiet", "-nodisp", "-vn", "-autoexit"]);
+    if track.is_none() && tracks > 1 {
+        let mut mixer = quiet(ffmpeg().ok_or_else(missing)?).args(mix_args(f, start, len, db, tracks)).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        tie(&mixer);
+        // смеситель завершается сам, когда проигрыватель закрыт и поток некуда писать
+        let pipe = mixer.stdout.take().ok_or_else(missing)?;
+        let child = c.args(["-i", "-"]).stdin(Stdio::from(pipe)).spawn()?;
+        tie(&child);
+        return Ok(child);
+    }
+    c.arg("-ast").arg(format!("a:{}", track.unwrap_or(0))).arg("-ss").arg(format!("{start:.3}")).arg("-t").arg(format!("{len:.3}"));
     if let Some(db) = db { c.arg("-af").arg(format!("volume={db:.1}dB")); }
-    c.arg(f).spawn()
+    let child = c.arg(f).spawn()?;
+    tie(&child);
+    Ok(child)
 }
 
 /// кадры фрагмента в реальном времени: сырой RGBA w x h, 24 кадра в секунду, читать из stdout
@@ -672,7 +755,7 @@ pub fn play_frames(f: &Path, start: f64, len: f64, w: u32, h: u32) -> std::io::R
     let mut c = quiet(ffmpeg().ok_or_else(|| std::io::Error::other("ffmpeg"))?);
     c.args(["-loglevel", "error", "-re", "-ss"]).arg(format!("{start:.3}")).arg("-i").arg(f).arg("-t").arg(format!("{len:.3}"))
         .args(["-an", "-vf"]).arg(format!("fps=24,scale={w}:{h}")).args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().inspect(tie)
 }
 
 fn run_ff(mut c: Command, out: &Path) -> Result<(), Box<dyn Error>> {
@@ -696,7 +779,7 @@ pub fn cut(f: &Path, start: f64, end: f64, track: Option<usize>) -> Result<PathB
     for v in variants {
         let mut c = quiet(&tool);
         c.args(["-loglevel", "error", "-n", "-ss"]).arg(format!("{start:.3}")).arg("-i").arg(f).arg("-t").arg(format!("{:.3}", end - start));
-        if !audio { c.args(stream_maps(track)); }
+        if !audio { c.args(stream_maps(track, audio_tracks(f))); }
         c.args(v);
         result = run_ff(c, &out);
         if result.is_ok() { break; }
@@ -761,7 +844,7 @@ pub fn crop(f: &Path, r: [f32; 4], rot: u8, track: Option<usize>) -> Result<Path
         let turn = match rot { 1 => "transpose=1,", 2 => "transpose=1,transpose=1,", 3 => "transpose=2,", _ => "" };
         let filter = format!("{turn}crop={}:{}:{}:{}", even(r[2], "iw"), even(r[3], "ih"), even(r[0], "iw"), even(r[1], "ih"));
         let mut c = quiet(tool);
-        c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(track)).args(["-vf", &filter, "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]);
+        c.args(["-loglevel", "error", "-n", "-i"]).arg(f).args(stream_maps(track, audio_tracks(f))).args(["-vf", &filter, "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]);
         run_ff(c, &out)?;
         Ok(out)
     } else {
@@ -860,6 +943,21 @@ mod tests {
         assert_eq!(layout(&second), "stereo");
         let all = super::cut(&src, 0.0, 1.0, None).unwrap();
         assert_eq!(layout(&all), "mono,stereo", "все дорожки в исходном порядке");
+        // отметка «по умолчанию»: у результата стоит на первой дорожке, даже если в исходнике была на второй
+        let defaults = |f: &std::path::Path| -> Vec<bool> {
+            let info = String::from_utf8_lossy(&super::quiet(&tool).arg("-i").arg(f).output().unwrap().stderr).into_owned();
+            info.lines().filter(|l| l.contains("Audio:")).map(|l| l.contains("(default)")).collect()
+        };
+        let flagged = dir.join("flagged.mp4");
+        let _ = std::fs::remove_file(&flagged);
+        let ok = super::quiet(&tool).args(["-loglevel", "error", "-y", "-i"]).arg(&src).args(["-map", "0", "-c", "copy", "-disposition:a:0", "0", "-disposition:a:1", "default"]).arg(&flagged).status().is_ok_and(|s| s.success());
+        if ok {
+            assert_eq!(defaults(&flagged), vec![false, true], "в исходнике по умолчанию вторая");
+            let fixed = super::cut(&flagged, 0.0, 1.0, None).unwrap();
+            assert_eq!(defaults(&fixed), vec![true, false], "в результате первая");
+            let _ = std::fs::remove_file(fixed);
+        }
+        let _ = std::fs::remove_file(&flagged);
         let cropped = super::crop(&src, [0.0, 0.0, 0.5, 0.5], 0, Some(0)).unwrap();
         assert_eq!(layout(&cropped), "mono");
         assert_eq!(super::video_size(&src), Some((160, 120)));
@@ -998,5 +1096,47 @@ mod folder_tests {
         assert!(super::has_undo(&dir));
         super::unsort(&dir).unwrap();
         assert!(dir.join("a.jpg").exists() && dir.join("b.pdf").exists() && !dir.join("Images").exists());
+    }
+}
+
+#[cfg(test)]
+mod replace_and_mix_tests {
+    use super::*;
+
+    #[test]
+    fn replace_never_leaves_the_folder_without_the_result() {
+        let dir = std::env::temp_dir().join(format!("altring_replace_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, out, old) = (dir.join("a.jpg"), dir.join("a_crop.jpg"), dir.join("a (прежний).jpg"));
+        let fresh = || { std::fs::write(&a, "old").unwrap(); std::fs::write(&out, "new").unwrap(); let _ = std::fs::remove_file(&old); };
+        fresh();
+        // в момент удаления новый файл уже стоит под именем исходного
+        let done = replace(&a, &out, |f| { assert_eq!((f, std::fs::read_to_string(&a).unwrap().as_str()), (old.as_path(), "new")); std::fs::remove_file(f).is_ok() });
+        assert_eq!(done, (a.clone(), true));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        fresh();
+        assert_eq!(replace(&a, &out, |_| false), (a.clone(), false));
+        assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&old).unwrap()), ("new".into(), "old".into()));
+        let png = dir.join("a_turn.png");
+        std::fs::write(&png, "png").unwrap();
+        assert_eq!(replace(&a, &png, |f| std::fs::remove_file(f).is_ok()), (dir.join("a.png"), true));
+        assert!(!replace(&a, &dir.join("missing.jpg"), |_| panic!("нечего ставить на место - удалять нельзя")).1);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(replaces("shrink", 0) && replaces("mp4", 1) && !replaces("mp3", 1) && !replaces("gif", 1) && !replaces("split", 1) && !replaces("merge", 4));
+    }
+
+    #[test]
+    fn two_tracks_are_heard_together() {
+        let Some(tool) = ffmpeg() else { return };
+        let f = std::env::temp_dir().join(format!("altring_mix_{}.mp4", std::process::id()));
+        let ok = Command::new(&tool).args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=400:d=2", "-f", "lavfi", "-i", "sine=f=3000:d=2", "-map", "0:a", "-map", "1:a", "-c:a", "aac"]).arg(&f).status().unwrap().success();
+        assert!(ok);
+        let out = Command::new(&tool).args(mix_args(&f, 0.5, 1.0, None, 2)).output().unwrap();
+        assert!(out.status.success() && out.stdout.len() > 80_000, "{}", out.stdout.len());
+        // в сведённом звуке слышны оба тона: уровень выше, чем у одной дорожки
+        let rms = |b: &[u8]| { let v: Vec<f64> = b[100..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64).collect(); (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt() };
+        let one = Command::new(&tool).args(["-loglevel", "quiet", "-ss", "0.5", "-t", "1", "-i"]).arg(&f).args(["-map", "0:a:0", "-f", "wav", "-"]).output().unwrap();
+        assert!(rms(&out.stdout) > rms(&one.stdout) * 1.25);
+        let _ = std::fs::remove_file(f);
     }
 }

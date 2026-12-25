@@ -19,7 +19,15 @@ type R = (f32, f32, f32, f32);
 pub enum Mode { Trim, Crop, Volume, Mark, Play, Sign }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cmd { Close, Save, Play }
+pub enum Cmd { Close, Save(Save), Play, Maximize, Minimize }
+
+/// куда уходит результат: копия рядом, на место исходного, в буфер обмена
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Save { Copy, Replace, Clip }
+
+/// настройка «Заменять оригинал»: что делает основная кнопка сохранения и Enter
+pub static REPLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn default_save() -> Save { if REPLACE.load(std::sync::atomic::Ordering::Relaxed) { Save::Replace } else { Save::Copy } }
 
 /// пометка: инструмент (0 перо, 1 стрелка, 2 прямоугольник, 3 маркер, 4 перо подписи, 5 линия подписи, 6 круг, 7 текст, 8 скрытие мозаикой),
 /// цвет, точки в долях кадра, страница PDF; fill - сплошная заливка, text - надпись, live - надпись набирается сейчас
@@ -63,7 +71,9 @@ pub struct Ed {
     pub want: Option<f64>, pub busy: bool,
     /// «Рисовать»: заливка фигур, набираемая надпись (номер метки), слова OCR для «Скрыть»
     /// (ocr: 0 не запрашивалось, 1 идёт, 2 готово, 3 не вышло), выбранные слова, поворот кадра четвертями по часовой
-    pub atrack: usize, pub atracks: usize, pub fill: bool, pub fstyle: Option<usize>, pub dims: (u32, u32), pub zoom: f32, pub pan: (f32, f32), pub editing: Option<usize>, pub words: Vec<Wd>, pub ocr: u8, pub want_ocr: bool, pub wsel: Option<(usize, usize)>, pub rot: u8,
+    pub spin: Option<(bool, std::time::Instant)>, pub atrack: Option<usize>, pub atracks: usize, pub big: Option<(f32, f32)>, pub fill: bool, pub fstyle: Option<usize>, pub dims: (u32, u32), pub zoom: f32, pub pan: (f32, f32), pub editing: Option<usize>, pub words: Vec<Wd>, pub ocr: u8, pub want_ocr: bool, pub wsel: Option<(usize, usize)>, pub rot: u8,
+    /// открыто меню сохранения («клювик»)
+    pub menu: bool,
 }
 
 pub fn clock(s: f64) -> String {
@@ -96,10 +106,15 @@ impl Ed {
             crop: [0.0, 0.0, 1.0, 1.0], ratio: 0, db: 0.0, marks: Vec::new(), cur: None, tool: if mode == Mode::Sign { 4 } else { 0 }, color: if mode == Mode::Sign { 3 } else { 0 }, page: 0, pages: 1, reload: None, tall: 780.0,
             note: String::new(), drag: Drag::None, sel: 0, playing: false, gen: 0, audio_child: None, clock: None, stop_req: false, resume: false, restart_audio: false, audio_at: None, play_end: 0.0,
             video: kind == 1, hist: Vec::new(), undone: Vec::new(), peaks_abs: Vec::new(), want: None, busy: false,
-            atrack: 0, atracks: 0, fill: false, fstyle: None, dims: (0, 0), zoom: 1.0, pan: (0.5, 0.5), editing: None, words: Vec::new(), ocr: 0, want_ocr: false, wsel: None, rot: 0 }
+            spin: None, atrack: None, atracks: 0, big: None, fill: false, fstyle: None, dims: (0, 0), zoom: 1.0, pan: (0.5, 0.5), editing: None, words: Vec::new(), ocr: 0, want_ocr: false, wsel: None, rot: 0, menu: false }
     }
 
-    pub fn height(&self) -> f32 {
+    pub fn width(&self) -> f32 { self.big.map_or(W, |b| b.0) }
+    pub fn height(&self) -> f32 { self.big.map_or_else(|| self.base_height(), |b| b.1) }
+    /// можно ли растягивать окно (у «Громкости» раскладка фиксированная)
+    pub fn can_resize(&self) -> bool { self.mode != Mode::Volume }
+    /// размер окна без растягивания
+    pub fn base_height(&self) -> f32 {
         match (self.mode, self.audio) {
             (Mode::Crop, _) => if self.video { 592.0 } else { 544.0 },
             (Mode::Mark, _) => 592.0,
@@ -112,18 +127,25 @@ impl Ed {
     fn btn_y(&self) -> f32 { self.height() - 56.0 }
     fn preview(&self) -> R {
         let h = self.height();
-        (20.0, 52.0, W - 40.0, match self.mode { Mode::Crop => if self.video { h - 212.0 } else { h - 204.0 }, Mode::Mark => h - 216.0, Mode::Sign => h - 172.0, _ => 270.0 })
+        (20.0, 52.0, self.width() - 40.0, match self.mode { Mode::Crop => if self.video { h - 212.0 } else { h - 204.0 }, Mode::Mark => h - 216.0, Mode::Sign => h - 172.0, _ => if self.big.is_some() { h - 220.0 } else { 270.0 } })
     }
-    fn strip(&self) -> R { if self.audio { (20.0, 60.0, W - 40.0, 140.0) } else { (20.0, 338.0, W - 40.0, 64.0) } }
+    fn strip(&self) -> R { if self.audio { (20.0, 60.0, self.width() - 40.0, self.height() - 152.0) } else { (20.0, self.btn_y() - 96.0, self.width() - 40.0, 64.0) } }
     /// дорожка времени: у «Кадра» это тонкая полоса под просмотром
-    fn track(&self) -> R { if self.mode == Mode::Crop { (92.0, self.btn_y() - 50.0, W - 112.0, 34.0) } else { self.strip() } }
-    fn close(&self) -> R { (W - 44.0, 8.0, 28.0, 28.0) }
+    fn track(&self) -> R { if self.mode == Mode::Crop { (92.0, self.btn_y() - 50.0, self.width() - 112.0, 34.0) } else { self.strip() } }
+    fn close(&self) -> R { (self.width() - 44.0, 8.0, 28.0, 28.0) }
+    fn max_btn(&self) -> R { (self.width() - 84.0, 8.0, 28.0, 28.0) }
+    fn min_btn(&self) -> R { (self.width() - 124.0, 8.0, 28.0, 28.0) }
     /// шапка, за которую окно можно тащить: кроме кнопок «назад», «вперёд» и крестика
-    pub fn caption(&self, x: f32, y: f32) -> bool { y < 44.0 && x < W - 50.0 && (self.mode == Mode::Play || x > 92.0) }
+    pub fn caption(&self, x: f32, y: f32) -> bool { y < 44.0 && x < self.width() - if self.can_resize() { 130.0 } else { 50.0 } && (self.mode == Mode::Play || x > 92.0) }
     fn undo_btn(&self) -> R { (20.0, 8.0, 28.0, 28.0) }
     fn redo_btn(&self) -> R { (56.0, 8.0, 28.0, 28.0) }
-    fn save(&self) -> R { (W - 170.0, self.btn_y(), 150.0, 36.0) }
-    fn cancel(&self) -> R { (W - 300.0, self.btn_y(), 110.0, 36.0) }
+    fn save(&self) -> R { (self.width() - 200.0, self.btn_y(), 146.0, 36.0) }
+    fn arrow(&self) -> R { (self.width() - 53.0, self.btn_y(), 33.0, 36.0) }
+    fn cancel(&self) -> R { (self.width() - 310.0, self.btn_y(), 100.0, 36.0) }
+    /// куда можно сохранить: буфер обмена только для картинок
+    fn targets(&self) -> &'static [Save] { if crate::media::kind(std::slice::from_ref(&self.file)) == 0 { &[Save::Copy, Save::Replace, Save::Clip] } else { &[Save::Copy, Save::Replace] } }
+    fn menu_box(&self) -> R { let h = 12.0 + 40.0 * self.targets().len() as f32; (self.width() - 260.0, self.btn_y() - 8.0 - h, 240.0, h) }
+    fn menu_item(&self, i: usize) -> R { let b = self.menu_box(); (b.0 + 6.0, b.1 + 6.0 + i as f32 * 40.0, b.2 - 12.0, 40.0) }
     fn play_btn(&self) -> R { if self.mode == Mode::Crop { (20.0, self.btn_y() - 50.0, 56.0, 34.0) } else { (20.0, self.btn_y(), 56.0, 36.0) } }
     fn chip(&self, i: usize) -> R { (20.0 + i as f32 * 84.0, if matches!(self.mode, Mode::Mark | Mode::Sign) { self.btn_y() - 50.0 } else { self.btn_y() }, 78.0, 36.0) }
     /// подпись PDF: «‹», «›», затем выбор пера: 0 и 1 листание, 2 свободное рисование, 3 прямая линия
@@ -137,15 +159,31 @@ impl Ed {
         (20.0 + WS[..i].iter().sum::<f32>() + 6.0 * i as f32, self.btn_y() - 50.0, WS[i], 36.0)
     }
     /// ряд над размером: поворот и рамка (у «Рисовать» - над рядом инструментов)
-    /// выбор звуковой дорожки (если их больше одной): 1, 2, ... и «все»
-    fn track_chip(&self) -> R {
-        if self.mode == Mode::Crop { (96.0, self.row_y(), 130.0, 28.0) } else { (96.0, self.btn_y(), 150.0, 36.0) }
+    /// выбор звуковой дорожки (если их больше одной): одна плашка со значком звука и кнопками «Все», 1..5, «…»
+    fn track_box(&self) -> R {
+        let (x0, y, h) = if self.mode == Mode::Crop { (96.0, self.row_y(), 28.0) } else if self.mode == Mode::Play { (236.0, self.btn_y(), 36.0) } else { (92.0, self.btn_y(), 36.0) };
+        (x0, y, 40.0 + 50.0 + (self.track_buttons().saturating_sub(1)) as f32 * 34.0 + 8.0, h)
     }
+    fn track_btn(&self, k: usize) -> R {
+        let b = self.track_box();
+        let x = b.0 + 40.0 + if k == 0 { 0.0 } else { 50.0 + (k - 1) as f32 * 34.0 };
+        (x, b.1 + 3.0, if k == 0 { 46.0 } else { 30.0 }, b.3 - 6.0)
+    }
+    /// сколько кнопок: «Все», по одной на дорожку (до пяти) и «…», если дорожек больше пяти
+    fn track_buttons(&self) -> usize { 1 + self.atracks.min(5) + usize::from(self.atracks > 5) }
     fn has_track_chip(&self) -> bool { self.atracks > 1 && !self.audio && matches!(self.mode, Mode::Trim | Mode::Play | Mode::Crop) }
-    /// дорожка для предпросмотра звука: «все» слушаются как первая
-    pub fn play_track(&self) -> usize { self.atrack.min(self.atracks.saturating_sub(1)) }
+    /// дорожка для предпросмотра звука (None - все сразу)
+    pub fn play_track(&self) -> Option<usize> { if self.atracks > 1 { self.atrack.map(|n| n.min(self.atracks - 1)) } else { None } }
     /// что сохранять: одна дорожка или все (None)
-    pub fn keep_track(&self) -> Option<usize> { (self.atracks > 1 && self.atrack < self.atracks).then_some(self.atrack) }
+    pub fn keep_track(&self) -> Option<usize> { if self.atracks > 1 { self.atrack } else { None } }
+    fn pick_track(&mut self, k: usize) {
+        self.atrack = match k {
+            0 => None,
+            6 => Some(match self.atrack { Some(n) if n >= 5 && n + 1 < self.atracks => n + 1, _ => 5 }),
+            n => Some(n - 1),
+        };
+        if self.playing { self.restart_audio = true; }
+    }
     fn row_y(&self) -> f32 { self.btn_y() - if self.mode == Mode::Crop && !self.video { 58.0 } else { 92.0 } }
     fn turn_btn(&self, cw: bool) -> R { (20.0 + if cw { 34.0 } else { 0.0 }, self.row_y(), 28.0, 28.0) }
     /// рамка-подложка есть у фото в «Кадре» и «Рисовать»
@@ -214,7 +252,7 @@ impl Ed {
 
     /// масштаб «Рисовать» и «Подписи»: точка под курсором остаётся на месте
     fn zoom_at(&mut self, x: f32, y: f32, k: f32) {
-        if !matches!(self.mode, Mode::Mark | Mode::Sign) || self.frame.is_none() { return; }
+        if !matches!(self.mode, Mode::Mark | Mode::Sign | Mode::Crop) || self.frame.is_none() { return; }
         let f = self.frame_rect();
         let (u, v) = ((x - f.0) / f.2, (y - f.1) / f.3);
         self.zoom = (self.zoom * k).clamp(1.0, 10.0);
@@ -224,7 +262,7 @@ impl Ed {
     }
     /// колесо: с Ctrl - масштаб, без него при увеличении - прокрутка (Shift - вбок)
     pub fn wheel(&mut self, x: f32, y: f32, delta: i32, ctrl: bool, shift: bool) -> bool {
-        if !matches!(self.mode, Mode::Mark | Mode::Sign) { return false; }
+        if !matches!(self.mode, Mode::Mark | Mode::Sign | Mode::Crop) { return false; }
         if ctrl { self.zoom_at(x, y, if delta > 0 { 1.2 } else { 1.0 / 1.2 }); return true; }
         if self.zoom <= 1.0 { return false; }
         let g = self.frame_rect();
@@ -233,7 +271,7 @@ impl Ed {
         true
     }
     /// перетаскивание кадра средней кнопкой мыши
-    pub fn pan_start(&mut self, x: f32, y: f32) { if self.zoom > 1.0 && matches!(self.mode, Mode::Mark | Mode::Sign) { self.drag = Drag::Pan(x, y, self.pan.0, self.pan.1); } }
+    pub fn pan_start(&mut self, x: f32, y: f32) { if self.zoom > 1.0 && matches!(self.mode, Mode::Mark | Mode::Sign | Mode::Crop) { self.drag = Drag::Pan(x, y, self.pan.0, self.pan.1); } }
 
     pub fn set_frame(&mut self, map: Pixmap) {
         let first = self.frame.is_none();
@@ -243,14 +281,31 @@ impl Ed {
         if first && self.mode == Mode::Crop { self.crop = [0.0, 0.0, 1.0, 1.0]; }
     }
 
-    /// поворот кадра на четверть оборота; рамка снова на весь кадр
+    /// поворот кадра на четверть оборота; рамка поворачивается вместе с картинкой
     fn turn(&mut self, cw: bool) {
         if self.frame.is_none() { return; }
         self.push_hist();
         self.frame = self.frame.as_ref().map(|m| if cw { rot_cw(m) } else { rot_cw(&rot_cw(&rot_cw(m))) });
         self.rot = (self.rot + if cw { 1 } else { 3 }) % 4;
-        self.crop = [0.0, 0.0, 1.0, 1.0];
-        self.ratio = 0;
+        let [x, y, w, h] = self.crop;
+        self.crop = if cw { [1.0 - y - h, x, h, w] } else { [y, 1.0 - x - w, h, w] };
+        // пропорция переворачивается: 16:9 становится 9:16; у 4:3 пары нет, рамка остаётся свободной
+        self.ratio = match self.ratio { 2 => 3, 3 => 2, 1 => 1, _ => 0 };
+        self.spin = Some((cw, std::time::Instant::now()));
+    }
+
+    /// сколько поворот длится на экране
+    const SPIN: f32 = 0.24;
+    /// ход плавного поворота 0..1 (None, когда он не идёт)
+    fn spinning(&self) -> Option<(bool, f32)> {
+        let (cw, t0) = self.spin?;
+        let t = t0.elapsed().as_secs_f32() / Self::SPIN;
+        (t < 1.0).then_some((cw, t))
+    }
+    /// нужно ли перерисовывать окно ради анимации (по таймеру в win.rs)
+    pub fn animating(&mut self) -> bool {
+        // после конца поворота нужен ещё один кадр: на нём возвращается сетка обрезки
+        self.spinning().is_some() || self.spin.take().is_some()
     }
 
     fn edit_mark(&mut self) -> Option<&mut Mark> { self.editing.and_then(|i| self.marks.get_mut(i)) }
@@ -349,20 +404,30 @@ impl Ed {
     pub fn down(&mut self, x: f32, y: f32) -> Option<Cmd> {
         // щелчок вне места набора заканчивает надпись
         if self.editing.is_some() && !(self.mode == Mode::Mark && self.tool == 7 && inside(self.canvas(), x, y)) { self.end_text(); }
+        // открытое меню забирает щелчок целиком
+        if self.menu {
+            self.menu = false;
+            let picked = self.targets().iter().copied().enumerate().find(|&(i, _)| inside(self.menu_item(i), x, y));
+            return picked.filter(|_| self.can_save()).map(|(_, to)| Cmd::Save(to));
+        }
         if inside(self.close(), x, y) { return Some(Cmd::Close); }
+        if self.can_resize() {
+            if inside(self.max_btn(), x, y) { return Some(Cmd::Maximize); }
+            if inside(self.min_btn(), x, y) { return Some(Cmd::Minimize); }
+        }
+        if self.has_track_chip() {
+            if let Some(k) = (0..self.track_buttons()).find(|&k| inside(self.track_btn(k), x, y)) { self.pick_track(k); return None; }
+        }
         if self.mode != Mode::Play {
             if inside(self.cancel(), x, y) { return Some(Cmd::Close); }
-            if inside(self.save(), x, y) { return self.can_save().then_some(Cmd::Save); }
+            if inside(self.save(), x, y) { return self.can_save().then_some(Cmd::Save(default_save())); }
+            if inside(self.arrow(), x, y) { self.menu = self.can_save(); return None; }
             if inside(self.undo_btn(), x, y) { self.undo(); return None; }
             if inside(self.redo_btn(), x, y) { self.redo(); return None; }
             if self.mode == Mode::Crop {
                 for cw in [false, true] { if inside(self.turn_btn(cw), x, y) { self.turn(cw); return None; } }
             }
-            if self.has_track_chip() && inside(self.track_chip(), x, y) {
-                self.atrack = (self.atrack + 1) % (self.atracks + 1);
-                if self.playing { self.restart_audio = true; }
-                return None;
-            }
+
             if self.has_frame_row() && self.frame.is_some() {
                 for i in 0..=6 {
                     let (cx, cy) = self.fswatch(i);
@@ -390,7 +455,9 @@ impl Ed {
                     if self.dur > 0.0 && inside((t.0 - 8.0, t.1, t.2 + 16.0, t.3), x, y) { self.begin_scrub(); self.moved(x, y); return None; }
                 }
                 for i in 0..RATIOS.len() { if inside(self.chip(i), x, y) { self.push_hist(); self.set_ratio(i); return None; } }
-                if self.frame.is_some() {
+                // увеличенный кадр шире просмотра: рамкой управляют только внутри просмотра
+                let pv = self.preview();
+                if self.frame.is_some() && (self.zoom <= 1.0 || inside((pv.0 - 14.0, pv.1 - 14.0, pv.2 + 28.0, pv.3 + 28.0), x, y)) {
                     let (l, t, w, h) = self.crop_px();
                     let (r, b) = (l + w, t + h);
                     let c = self.crop;
@@ -402,10 +469,12 @@ impl Ed {
                         None => match self.edge_at(x, y) {
                             Some(side) => { self.ratio = 0; Drag::Edge(side) }
                             None if inside((l, t, w, h), x, y) => Drag::Shift(x, y, c),
+                            // вне рамки увеличенный кадр можно двигать левой кнопкой
+                            None if self.zoom > 1.0 => Drag::Pan(x, y, self.pan.0, self.pan.1),
                             None => Drag::None,
                         },
                     };
-                    if !matches!(self.drag, Drag::None) { self.push_hist(); }
+                    if !matches!(self.drag, Drag::None | Drag::Pan(..)) { self.push_hist(); }
                 }
             }
             Mode::Volume => {
@@ -550,8 +619,11 @@ impl Ed {
             }
         }
         match vk {
+            // Esc: сначала закрывает меню, потом выходит из полного экрана, и только затем закрывает окно
+            0x1B if self.menu => { self.menu = false; None }
+            0x1B if self.big.is_some() => Some(Cmd::Maximize),
             0x1B => Some(Cmd::Close),
-            0x0D => self.can_save().then_some(Cmd::Save),
+            0x0D => self.can_save().then_some(Cmd::Save(default_save())),
             0x20 if matches!(self.mode, Mode::Trim | Mode::Volume | Mode::Play) || (self.mode == Mode::Crop && self.video) => Some(Cmd::Play),
             // Ctrl+Z - шаг назад, Ctrl+Y или Ctrl+U (или Ctrl+Shift+Z) - шаг вперёд
             0x5A if ctrl && shift => { self.redo(); None }
@@ -579,13 +651,13 @@ impl Ed {
     // ---------- рисование ----------
 
     pub fn render(&self, font: &FontVec, palette: usize, accent: (u8, u8, u8), body: u8) -> Pixmap {
-        let (w, h) = (W as u32, self.height() as u32);
+        let (w, h) = (self.width() as u32, self.height() as u32);
         let mut map = Pixmap::new(w, h).expect("pixmap");
         let (base, ink) = colors(palette);
         let soft = |a: u8| [ink[0], ink[1], ink[2], a];
         let dark = [24, 14, 4, 255];
-        fill(&mut map, rrect(0.0, 0.0, W, h as f32, 14.0), paint(base.0, base.1, base.2, body.max(200).saturating_add(10)));
-        stroke(&mut map, rrect(0.5, 0.5, W - 1.0, h as f32 - 1.0, 14.0), paint(ink[0], ink[1], ink[2], 46), 1.2);
+        fill(&mut map, rrect(0.0, 0.0, w as f32, h as f32, if self.big.is_some() { 0.0 } else { 14.0 }), paint(base.0, base.1, base.2, body.max(200).saturating_add(10)));
+        stroke(&mut map, rrect(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, if self.big.is_some() { 0.0 } else { 14.0 }), paint(ink[0], ink[1], ink[2], 46), 1.2);
         let name = self.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let label = match self.mode { Mode::Trim => "Обрезать", Mode::Crop => "Кадр", Mode::Volume => "Громкость", Mode::Mark => "Рисовать", Mode::Play => "Плеер", Mode::Sign => "Подпись" };
         text_at(&mut map, font, &format!("{} · {}", t(label), name), if self.mode == Mode::Play { 20.0 } else { 104.0 }, 22.0, 15.0, ink, 560.0, false);
@@ -594,6 +666,19 @@ impl Ed {
         cross.move_to(c.0 + 8.0, c.1 + 8.0); cross.line_to(c.0 + 20.0, c.1 + 20.0);
         cross.move_to(c.0 + 20.0, c.1 + 8.0); cross.line_to(c.0 + 8.0, c.1 + 20.0);
         if let Some(p) = cross.finish() { map.stroke_path(&p, &paint(ink[0], ink[1], ink[2], 190), &Stroke { width: 2.0, line_cap: LineCap::Round, ..Stroke::default() }, Transform::identity(), None); }
+        if self.can_resize() {
+            // свернуть (чёрточка) и развернуть (квадрат; в развёрнутом окне - два сдвинутых квадрата)
+            let (m, x) = (self.min_btn(), self.max_btn());
+            let line = paint(ink[0], ink[1], ink[2], 190);
+            let mut b = PathBuilder::new();
+            b.move_to(m.0 + 8.0, m.1 + 19.0); b.line_to(m.0 + 20.0, m.1 + 19.0);
+            if let Some(p) = b.finish() { map.stroke_path(&p, &line, &Stroke { width: 2.0, line_cap: LineCap::Round, ..Stroke::default() }, Transform::identity(), None); }
+            let squares: &[(f32, f32)] = if self.big.is_some() { &[(10.5, 7.5), (8.0, 10.0)] } else { &[(8.0, 8.0)] };
+            for &(dx, dy) in squares {
+                let side = if self.big.is_some() { 9.5 } else { 12.0 };
+                if let Some(p) = rrect(x.0 + dx, x.1 + dy, side, side, 2.0) { map.stroke_path(&p, &line, &Stroke { width: 1.8, ..Stroke::default() }, Transform::identity(), None); }
+            }
+        }
 
         let button = |map: &mut Pixmap, r: R, label: &str, on: bool, primary: bool| {
             let (bg, fg) = if primary || on { (paint(accent.0, accent.1, accent.2, 255), dark) } else { (paint(ink[0], ink[1], ink[2], 30), ink) };
@@ -612,14 +697,32 @@ impl Ed {
             if let Some(p) = b.finish() { map.fill_path(&p, &fg, FillRule::Winding, Transform::identity(), None); }
         };
         if self.mode != Mode::Play {
-            button(&mut map, self.save(), &t("Сохранить"), false, true);
+            // сохранение и клювик - одна кнопка с тонкой чертой между ними
+            let (r, a) = (self.save(), self.arrow());
+            button(&mut map, (r.0, r.1, r.2 + a.2, r.3), "", false, true);
+            text(&mut map, font, &t(if default_save() == Save::Replace { "Сохранить" } else { "Сохранить копию" }), r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 14.0, [24, 14, 4, 255], r.2 - 12.0);
+            if let Some(line) = Rect::from_xywh(a.0, a.1 + 8.0, 1.0, a.3 - 16.0) { map.fill_rect(line, &paint(24, 14, 4, 110), Transform::identity(), None); }
+            let a = self.arrow();
+            let (ax, ay) = (a.0 + a.2 / 2.0, a.1 + a.3 / 2.0);
+            let mut v = PathBuilder::new();
+            v.move_to(ax - 5.0, ay + 2.5); v.line_to(ax, ay - 2.5); v.line_to(ax + 5.0, ay + 2.5);
+            if let Some(p) = v.finish() { map.stroke_path(&p, &paint(24, 14, 4, 255), &Stroke { width: 2.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() }, Transform::identity(), None); }
             button(&mut map, self.cancel(), &t("Отмена"), false, false);
             curved(&mut map, self.undo_btn(), false, !self.hist.is_empty(), ink);
             curved(&mut map, self.redo_btn(), true, !self.undone.is_empty(), ink);
         }
         if self.has_track_chip() {
-            let label = if self.atrack < self.atracks { format!("{} {}/{}", t("Звук"), self.atrack + 1, self.atracks) } else { format!("{}: {}", t("Звук"), t("все")) };
-            button(&mut map, self.track_chip(), &label, false, false);
+            // плашка: значок звука и переключатель; выбранная кнопка залита цветом, остальные без фона
+            let bx = self.track_box();
+            fill(&mut map, rrect(bx.0, bx.1, bx.2, bx.3, bx.3 / 2.0), paint(ink[0], ink[1], ink[2], 16));
+            crate::icons::draw(&mut map, "spk", bx.0 + 20.0, bx.1 + bx.3 / 2.0, 0.85, soft(190));
+            for k in 0..self.track_buttons() {
+                let label = match k { 0 => t("Все").to_string(), 6 => self.atrack.filter(|&n| n >= 5).map_or("…".to_string(), |n| (n + 1).to_string()), n => n.to_string() };
+                let on = match self.atrack { None => k == 0, Some(n) => if n < 5 { k == n + 1 } else { k == 6 } };
+                let r = self.track_btn(k);
+                if on { fill(&mut map, rrect(r.0, r.1, r.2, r.3, r.3 / 2.0), paint(accent.0, accent.1, accent.2, 255)); }
+                crate::draw::text(&mut map, font, &label, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 13.0, if on { [24, 14, 4, 255] } else { ink }, r.2 - 4.0);
+            }
         }
 
         let p = self.preview();
@@ -636,7 +739,7 @@ impl Ed {
                 self.draw_strip(&mut map, font, base, ink, accent);
                 let len = (self.end - self.start).max(0.0);
                 if self.mode == Mode::Play {
-                    text_at(&mut map, font, &format!("{} / {}", clock(self.pos), clock(self.dur)), 96.0, info_y + 56.0, 14.0, ink, 300.0, false);
+                    text_at(&mut map, font, &format!("{} / {}", clock(self.pos), clock(self.dur)), 92.0, self.btn_y() + 18.0, 14.0, ink, 136.0, false);
                 } else {
                     for (i, (label, value)) in [("Начало", self.start), ("Конец", self.end), ("Длина", len)].into_iter().enumerate() {
                         let x = 20.0 + i as f32 * 190.0;
@@ -649,9 +752,27 @@ impl Ed {
             }
             Mode::Crop => {
                 fill(&mut map, rrect(p.0, p.1, p.2, p.3, 10.0), paint(0, 0, 0, 120));
-                if self.frame.is_some() { self.draw_backdrop(&mut map, self.frame_rect()); }
-                self.draw_frame(&mut map, p);
-                if self.frame.is_none() { loading(&mut map, p); } else { self.draw_crop(&mut map, accent); }
+                if self.frame.is_none() { loading(&mut map, p); }
+                else if let Some(mut layer) = Pixmap::new(map.width(), map.height()) {
+                    // кадр, рамка и подложка рисуются на слое: при увеличении всё лишнее обрезается по краям просмотра
+                    if let (Some((cw, t)), Some(img)) = (self.spinning(), self.frame.as_ref()) {
+                        // плавный поворот: новый кадр показан в прежнем положении и доворачивается; размер плавно переходит к новому
+                        let ease = 1.0 - (1.0 - t).powi(3);
+                        let (fw, fh) = (img.width() as f32, img.height() as f32);
+                        let fit = |w: f32, h: f32| (p.2 / w).min(p.3 / h);
+                        let scale = fit(fh, fw) + (fit(fw, fh) - fit(fh, fw)) * ease;
+                        let angle = (if cw { -90.0 } else { 90.0 }) * (1.0 - ease);
+                        let ts = Transform::from_translate(p.0 + p.2 / 2.0, p.1 + p.3 / 2.0).pre_rotate(angle).pre_scale(scale, scale).pre_translate(-fw / 2.0, -fh / 2.0);
+                        layer.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() }, ts, None);
+                    } else {
+                        self.draw_backdrop(&mut layer, self.frame_rect());
+                        self.draw_frame(&mut layer, p);
+                        self.draw_crop(&mut layer, accent);
+                    }
+                    let mask = clip(&map, rrect(p.0, p.1, p.2, p.3, 10.0));
+                    map.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                    if self.zoom > 1.0 { text_at(&mut map, font, &format!("{:.0}%", self.zoom * 100.0), p.0 + p.2 - 60.0, p.1 + p.3 - 14.0, 12.0, [255, 255, 255, 220], 54.0, false); }
+                }
                 if self.frame.is_some() {
                     let size = self.size_label();
                     if self.video { text_at(&mut map, font, &size, p.0 + p.2 - 110.0, p.1 + 16.0, 12.0, [255, 255, 255, 210], 100.0, false); }
@@ -672,7 +793,7 @@ impl Ed {
             }
             Mode::Volume => {
                 let sign = if self.db > 0.0 { "+" } else { "" };
-                text(&mut map, font, &format!("{sign}{:.1} {}", self.db, t("дБ")), W / 2.0, 66.0, 30.0, ink, 400.0);
+                text(&mut map, font, &format!("{sign}{:.1} {}", self.db, t("дБ")), self.width() / 2.0, 66.0, 30.0, ink, 400.0);
                 let (x0, wd) = TRACK;
                 // шкала как у микшера: зелёный - запас, жёлтый - громко, красный - риск искажений
                 let zero = x0 + wd / 2.0;
@@ -770,6 +891,20 @@ impl Ed {
                 }
             }
         }
+        if self.menu {
+            let b = self.menu_box();
+            fill(&mut map, rrect(b.0, b.1, b.2, b.3, 12.0), paint(base.0, base.1, base.2, 255));
+            stroke(&mut map, rrect(b.0, b.1, b.2, b.3, 12.0), paint(ink[0], ink[1], ink[2], 60), 1.0);
+            let default = if default_save() == Save::Copy { 0 } else { 1 };
+            for (i, (label, hint)) in [("Сохранить копию", ""), ("Сохранить", "заменить исходный"), ("Копировать в буфер", "")].into_iter().take(self.targets().len()).enumerate() {
+                let r = self.menu_item(i);
+                // пункт, который выполняет основная кнопка, подсвечен
+                if i == default { fill(&mut map, rrect(r.0, r.1 + 2.0, r.2, r.3 - 4.0, 8.0), paint(accent.0, accent.1, accent.2, 70)); }
+                let cy = r.1 + r.3 / 2.0;
+                text_at(&mut map, font, &t(label), r.0 + 12.0, if hint.is_empty() { cy } else { cy - 7.0 }, 14.0, ink, r.2 - 20.0, false);
+                if !hint.is_empty() { text_at(&mut map, font, &t(hint), r.0 + 12.0, cy + 10.0, 11.0, soft(130), r.2 - 20.0, false); }
+            }
+        }
         // почти невидимые пиксели: окно ловит мышь на всей площади
         for px in map.pixels_mut() { if px.alpha() == 0 { *px = PremultipliedColorU8::from_rgba(0, 0, 0, 1).expect("alpha"); } }
         map
@@ -840,8 +975,11 @@ impl Ed {
         let Some(f) = &self.frame else { return };
         let fr = self.frame_rect();
         let s = fr.2 / f.width() as f32;
-        let mask = clip(map, rrect(p.0, p.1, p.2, p.3, 10.0));
-        map.draw_pixmap(0, 0, f.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() }, Transform::from_row(s, 0.0, 0.0, s, fr.0, fr.1), mask.as_ref());
+        let over = fr.0 < p.0 - 0.5 || fr.1 < p.1 - 0.5 || fr.0 + fr.2 > p.0 + p.2 + 0.5 || fr.1 + fr.3 > p.1 + p.3 + 0.5;
+        let mask = if over { clip(map, rrect(p.0, p.1, p.2, p.3, 10.0)) } else { None };
+        // на весь экран видео при игре растягивается без сглаживания: иначе не успевает за кадрами
+        let quality = if self.playing && self.big.is_some() { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        map.draw_pixmap(0, 0, f.as_ref(), &PixmapPaint { quality, ..PixmapPaint::default() }, Transform::from_row(s, 0.0, 0.0, s, fr.0, fr.1), mask.as_ref());
     }
 
     fn draw_crop(&self, map: &mut Pixmap, accent: (u8, u8, u8)) {
@@ -1014,7 +1152,7 @@ fn turn_icon(map: &mut Pixmap, r: R, cw: bool, on: bool, ink: [u8; 4]) {
     fill(map, rrect(r.0, r.1, r.2, r.3, 8.0), paint(ink[0], ink[1], ink[2], if on { 26 } else { 10 }));
     let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0 + 0.5);
     let k = if cw { 1.0f32 } else { -1.0 };
-    let (rad, a0, sweep) = (7.0f32, (-55.0f32).to_radians(), 255.0f32.to_radians());
+    let (rad, a0, sweep) = (7.0f32, 35.0f32.to_radians(), 255.0f32.to_radians());
     let col = paint(ink[0], ink[1], ink[2], if on { 235 } else { 80 });
     let mut b = PathBuilder::new();
     for i in 0..=24 {
@@ -1439,7 +1577,7 @@ mod tests {
         e.down(b.0 + 5.0, b.1 + 5.0);
         let f = e.frame.as_ref().unwrap();
         assert_eq!((f.width(), f.height(), e.rot), (600, 800, 1));
-        assert_eq!(e.crop, [0.0, 0.0, 1.0, 1.0]);
+        assert!((e.crop[0] - 0.4).abs() < 1e-6 && e.crop[2] == 0.5, "рамка повернулась вместе с картинкой: {:?}", e.crop);
         let b = e.turn_btn(false);
         e.down(b.0 + 5.0, b.1 + 5.0);
         assert_eq!((e.frame.as_ref().unwrap().width(), e.rot), (800, 0));
@@ -1532,7 +1670,7 @@ mod tests {
         e.crop = [0.0, 0.0, 0.5, 0.5];
         assert_eq!(e.size_label(), "2000 × 1500");
         e.turn(true);
-        assert_eq!(e.size_label(), "3000 × 4000", "после поворота стороны поменялись");
+        assert_eq!(e.size_label(), "1500 × 2000", "после поворота стороны поменялись");
         let before = e.frame_rect();
         let (cx, cy) = e.fswatch(3);
         e.down(cx, cy);
@@ -1644,19 +1782,161 @@ mod tests {
     }
 
     #[test]
-    fn audio_track_chip_cycles_and_keeps_choice() {
-        let mut e = Ed::new(1, "a.mp4".into(), Mode::Trim, 0);
-        e.dur = 10.0;
-        e.end = 10.0;
-        assert!(!e.has_track_chip(), "одна дорожка - выбирать нечего");
-        e.atracks = 2;
-        assert_eq!(e.keep_track(), Some(0), "по умолчанию первая дорожка");
-        let c = e.track_chip();
-        e.down(c.0 + 5.0, c.1 + 5.0);
-        assert_eq!((e.atrack, e.keep_track()), (1, Some(1)));
-        e.down(c.0 + 5.0, c.1 + 5.0);
-        assert_eq!((e.atrack, e.keep_track(), e.play_track()), (2, None, 1), "«все» сохраняет все дорожки");
-        e.down(c.0 + 5.0, c.1 + 5.0);
-        assert_eq!(e.atrack, 0);
+    fn audio_track_buttons_pick_all_or_one() {
+        for mode in [Mode::Trim, Mode::Play, Mode::Crop] {
+            let mut e = Ed::new(1, "a.mp4".into(), mode, 1);
+            e.dur = 10.0;
+            e.end = 10.0;
+            assert!(!e.has_track_chip(), "одна дорожка: выбирать нечего");
+            e.atracks = 2;
+            assert!(e.has_track_chip());
+            assert_eq!((e.atrack, e.keep_track(), e.play_track()), (None, None, None), "по умолчанию «Все»: сохраняются и звучат все");
+            assert_eq!(e.track_buttons(), 3, "Все, 1, 2");
+            let c = e.track_btn(2);
+            e.down(c.0 + 5.0, c.1 + 5.0);
+            assert_eq!((e.atrack, e.keep_track(), e.play_track()), (Some(1), Some(1), Some(1)), "{mode:?}: вторая дорожка");
+            let c = e.track_btn(1);
+            e.down(c.0 + 5.0, c.1 + 5.0);
+            assert_eq!(e.keep_track(), Some(0));
+            let c = e.track_btn(0);
+            e.down(c.0 + 5.0, c.1 + 5.0);
+            assert_eq!(e.keep_track(), None);
+        }
+        // больше пяти дорожек: «…» перебирает остальные
+        let mut e = Ed::new(1, "a.mp4".into(), Mode::Trim, 1);
+        e.atracks = 8;
+        assert_eq!(e.track_buttons(), 7);
+        let more = e.track_btn(6);
+        for want in [5, 6, 7, 5] { e.down(more.0 + 5.0, more.1 + 5.0); assert_eq!(e.atrack, Some(want)); }
+        let first = e.track_btn(1);
+        assert!(first.0 + first.2 < e.cancel().0, "кнопки не заходят на «Отмена»");
+        assert!(more.0 + more.2 < e.cancel().0);
+    }
+
+    #[test]
+    fn window_can_be_maximized_and_layout_follows() {
+        let mut e = Ed::new(1, "a.mp4".into(), Mode::Trim, 1);
+        let (w0, h0, prev0) = (e.width(), e.height(), e.preview());
+        let strip0 = e.strip();
+        assert_eq!((w0, h0), (W, 490.0));
+        assert_eq!((strip0.1, prev0.3), (338.0, 270.0), "обычный размер не изменился");
+        e.big = Some((1400.0, 900.0));
+        assert_eq!((e.width(), e.height()), (1400.0, 900.0));
+        assert!(e.preview().2 > prev0.2 && e.preview().3 > prev0.3);
+        assert!(e.strip().1 > e.preview().1 + e.preview().3, "шкала под просмотром");
+        assert!(e.save().0 + e.save().2 < 1400.0 && e.close().0 > 1300.0);
+        // кнопки сворачивания и развёртывания
+        let m = e.min_btn(); let x = e.max_btn();
+        assert_eq!(e.down(m.0 + 5.0, m.1 + 5.0), Some(Cmd::Minimize));
+        assert_eq!(e.down(x.0 + 5.0, x.1 + 5.0), Some(Cmd::Maximize));
+        assert!(!e.caption(m.0 + 5.0, 20.0) && e.caption(400.0, 20.0));
+        if let Some(f) = font() { let sheet = e.render(&f, 4, (240, 122, 28), 150); assert_eq!((sheet.width(), sheet.height()), (1400, 900)); }
+        // громкость не растягивается
+        let mut v = Ed::new(1, "a.mp3".into(), Mode::Volume, 2);
+        assert!(!v.can_resize());
+        assert_eq!(v.down(v.width() - 100.0, 20.0), None);
+    }
+
+    #[test]
+    fn preview_tracks() {
+        let Some(f) = font() else { return };
+        let mut sheet = Pixmap::new(W as u32 * 2, 1100).unwrap();
+        let mut at = (0i32, 0i32);
+        for (mode, tracks, pick) in [(Mode::Play, 2usize, None), (Mode::Trim, 3, Some(1usize)), (Mode::Crop, 2, Some(0)), (Mode::Play, 8, Some(6))] {
+            let mut e = Ed::new(1, "clip.mp4".into(), mode, 1);
+            e.dur = 180.3; e.end = 180.3; e.pos = 1.6;
+            e.atracks = tracks; e.atrack = pick;
+            let mut page = Pixmap::new(960, 540).unwrap();
+            page.fill(Color::from_rgba8(60, 70, 90, 255));
+            e.frame = Some(page);
+            let one = e.render(&f, 4, (127, 10, 253), 150);
+            sheet.draw_pixmap(at.0, at.1, one.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            at.0 += W as i32;
+            if at.0 >= 2 * W as i32 { at = (0, at.1 + 560); }
+        }
+        sheet.save_png("/tmp/preview_tracks.png").unwrap();
+    }
+
+    #[test]
+    fn turn_is_animated_then_settles() {
+        let mut e = photo_ed(Mode::Crop);
+        e.turn(true);
+        assert!(e.spinning().is_some() && e.animating(), "поворот идёт на экране, а не мгновенно");
+        // логика не ждёт анимацию: кадр уже повёрнут
+        assert_eq!((e.frame.as_ref().unwrap().width(), e.rot), (600, 1));
+        e.spin = Some((true, std::time::Instant::now() - std::time::Duration::from_millis(400)));
+        assert!(e.spinning().is_none() && e.animating() && !e.animating(), "после поворота ещё один кадр");
+        assert!(e.spin.is_none());
+        if let Some(f) = font() {
+            e.turn(false);
+            e.spin = Some((false, std::time::Instant::now() - std::time::Duration::from_millis(70)));
+            e.render(&f, 4, (127, 10, 253), 150).save_png("/tmp/preview_spin.png").unwrap();
+        }
+    }
+
+    #[test]
+    fn turn_keeps_crop_on_the_same_place_of_the_picture() {
+        let mut e = Ed::new(1, "a.png".into(), Mode::Crop, 0);
+        e.set_frame(Pixmap::new(400, 200).unwrap());
+        e.crop = [0.1, 0.2, 0.3, 0.4];
+        e.turn(true);
+        assert!(e.crop.iter().zip([0.4, 0.1, 0.4, 0.3]).all(|(a, b)| (a - b).abs() < 1e-6), "{:?}", e.crop);
+        e.turn(false);
+        assert!(e.crop.iter().zip([0.1, 0.2, 0.3, 0.4]).all(|(a, b)| (a - b).abs() < 1e-6), "{:?}", e.crop);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(e.animating(), "после поворота нужен последний кадр с сеткой");
+        assert!(!e.animating());
+    }
+
+    #[test]
+    fn save_arrow_opens_menu_and_escape_leaves_fullscreen_first() {
+        let mut e = Ed::new(1, "a.png".into(), Mode::Crop, 0);
+        e.set_frame(Pixmap::new(400, 200).unwrap());
+        let mid = |r: R| (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+        for (i, to) in [Save::Copy, Save::Replace, Save::Clip].into_iter().enumerate() {
+            let (x, y) = mid(e.arrow());
+            assert_eq!(e.down(x, y), None);
+            assert!(e.menu);
+            let (x, y) = mid(e.menu_item(i));
+            assert_eq!(e.down(x, y), Some(Cmd::Save(to)));
+        }
+        let (x, y) = mid(e.save());
+        assert_eq!(e.down(x, y), Some(Cmd::Save(Save::Copy)));
+        e.big = Some((1920.0, 1080.0));
+        e.menu = true;
+        assert_eq!(e.key(0x1B, false, false), None);
+        assert_eq!(e.key(0x1B, false, false), Some(Cmd::Maximize));
+        e.big = None;
+        assert_eq!(e.key(0x1B, false, false), Some(Cmd::Close));
+        if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") {
+            let f = FontVec::try_from_vec(bytes).unwrap();
+            e.menu = true;
+            e.render(&f, 1, (127, 10, 253), 238).save_png("/tmp/preview_menu.png").unwrap();
+            e.big = Some((2560.0, 1440.0));
+            let t = Instant::now();
+            for _ in 0..10 { e.render(&f, 1, (127, 10, 253), 238); }
+            println!("2560x1440: {:?}", t.elapsed() / 10);
+        }
+    }
+
+    #[test]
+    fn fullscreen_playback_cost() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
+        let f = FontVec::try_from_vec(bytes).unwrap();
+        let mut e = Ed::new(1, "a.mp4".into(), Mode::Play, 1);
+        (e.dur, e.end, e.playing) = (10.0, 10.0, true);
+        e.set_frame(Pixmap::new(854, 480).unwrap());
+        for size in [(1920.0, 1080.0), (2560.0, 1440.0)] {
+            e.big = Some(size);
+            let t = Instant::now();
+            for _ in 0..10 { e.render(&f, 1, (127, 10, 253), 238); }
+            println!("play {size:?}: {:?}", t.elapsed() / 10);
+        }
+    }
+
+    #[test]
+    fn clipboard_is_offered_only_for_pictures() {
+        assert_eq!(Ed::new(1, "a.png".into(), Mode::Crop, 0).targets().len(), 3);
+        assert_eq!(Ed::new(1, "a.mp4".into(), Mode::Crop, 1).targets(), [Save::Copy, Save::Replace]);
     }
 }

@@ -75,16 +75,13 @@ AltRing is faster at resizing and rotating and uses less memory, but its files a
 
 ## Compared with Luma Ring
 
-[Luma Ring](https://lumaring.app/) does a similar job on macOS. Speed is not compared: the two run on different systems and there are no measurements on the same hardware and files.
-
-| | AltRing | Luma Ring |
+| | AltRing | [Luma Ring](https://lumaring.app/) |
 |---|---|---|
 | System | Windows 10/11 | macOS 14+, Apple Silicon |
-| Price | free | $10 ($14 after 25 December 2026) |
+| Price | free | &#36;10 (&#36;14 after 25 December 2026) |
 | Source code | open, MIT | not published on its site |
-| Download size | about 38 MB | about 20 MB |
-| Key | Alt | Option |
-| Clipboard history, app uninstaller | no | yes |
+
+AltRing also has, for example, hand-drawn PDF signatures, background removal, a frame for screenshots, hiding passwords and personal data with a mosaic, audio track choice and update checks.
 
 <sub>Luma Ring facts come from its website and releases page, December 2026.</sub>
 
@@ -96,18 +93,65 @@ AltRing is faster at resizing and rotating and uses less memory, but its files a
 
 ## How it works
 
+An arrow means "uses". Purple modules are the interface, green ones process files, dashed grey ones are external programs.
+
 ```mermaid
-flowchart LR
-  A["Ring (win.rs)"] --> C["Actions (media.rs)"]
-  B["CLI (cli.rs)"] --> C
-  C --> D["ffmpeg"]
-  C --> E["Photo, PDF, background"]
-  A --> F["Mini editor (editor.rs)"]
+flowchart TB
+  main["main.rs<br/>entry point"]
+  cli["cli.rs<br/>command line"]
+  subgraph ui["Interface (Windows)"]
+    win["win.rs<br/>windows, tray, mouse"]
+    draw["draw.rs<br/>ring and notifications"]
+    editor["editor.rs<br/>editors"]
+    items["items.rs<br/>menu items and languages"]
+    icons["icons.rs<br/>icons"]
+    desktop["desktop.rs<br/>desktop"]
+    update["update.rs<br/>updates"]
+    winrt["winrt.rs<br/>text recognition"]
+  end
+  subgraph work["File processing"]
+    media["media.rs<br/>file actions"]
+    photo["photo.rs<br/>photos"]
+    bg["bg.rs<br/>background removal"]
+    pdfshrink["pdfshrink.rs<br/>PDF shrink"]
+    pdfsign["pdfsign.rs<br/>PDF signature"]
+    privacy["privacy.rs<br/>personal data"]
+  end
+  subgraph ext["External programs"]
+    ffmpeg["ffmpeg, ffplay"]
+    curl["curl"]
+    ocr["Windows OCR"]
+  end
+  main -->|Windows| win
+  main -->|Linux| cli
+  win --> draw & editor & items & icons & desktop & update & winrt & media & photo & pdfsign
+  cli --> media & items
+  draw --> icons & photo
+  editor <--> draw
+  editor --> items & media & pdfsign & privacy
+  desktop --> win
+  update --> media
+  winrt --> privacy
+  media <--> bg
+  media --> photo & pdfshrink & pdfsign & privacy & winrt & items & editor
+  bg --> photo
+  media --> ffmpeg
+  update --> curl
+  bg --> curl
+  winrt --> ocr
+  classDef entry fill:#7f0afd,stroke:#7f0afd,color:#ffffff
+  classDef gui fill:#7f0afd1f,stroke:#7f0afd,color:#7f0afd
+  classDef proc fill:#2ea0431f,stroke:#2ea043,color:#2ea043
+  classDef out fill:#8b949e1f,stroke:#8b949e,color:#8b949e,stroke-dasharray:4 3
+  class main,cli entry
+  class win,draw,editor,items,icons,desktop,update,winrt gui
+  class media,photo,bg,pdfshrink,pdfsign,privacy proc
+  class ffmpeg,curl,ocr out
 ```
 
 ## Building
 
-You need Rust 1.97 (dependencies no longer build on 1.91).
+You need Rust 1.95 or newer: no exact version is required, any recent one works. The minimum is set by the dependencies, and `Build.bat` installs 1.97 or newer. Dependencies do not build on 1.91.
 
 ### Windows
 

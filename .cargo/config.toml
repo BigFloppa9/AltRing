@@ -1,0 +1,8 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+# cargo win   - AltRing.exe для Windows (кольцо)
+# cargo linux - консольная сборка для Linux (те же действия из командной строки)
+[alias]
+win = "build --release --target x86_64-pc-windows-gnu"
+linux = "build --release --target x86_64-unknown-linux-gnu"

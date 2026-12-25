@@ -28,8 +28,13 @@ pub fn free_path(src: &Path, suffix: &str, ext: &str) -> PathBuf {
     let mut p = src.with_file_name(format!("{stem}{suffix}.{ext}"));
     let mut i = 2;
     while p.exists() { p = src.with_file_name(format!("{stem}{suffix} ({i}).{ext}")); i += 1; }
+    LAST_OUT.with(|l| *l.borrow_mut() = Some(p.clone()));
     p
 }
+
+thread_local! { static LAST_OUT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
+/// последнее имя результата, выданное в этом потоке (для замены исходного файла); повторный вызов вернёт None
+pub fn take_out() -> Option<PathBuf> { LAST_OUT.with(|l| l.borrow_mut().take()) }
 
 pub fn convert(src: &Path, action: usize) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let mut decoder = ImageReader::open(src)?.with_guessed_format()?.into_decoder()?;

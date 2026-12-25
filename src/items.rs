@@ -3,7 +3,30 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub static LANG: AtomicUsize = AtomicUsize::new(0);
 
 /// ru|en|es|de|fr
-const WORDS: &str = "Формат|Format|Formato|Format|Format
+const WORDS: &str = "Участвовать в бета-версиях|Join beta versions|Participar en versiones beta|An Beta-Versionen teilnehmen|Participer aux versions bêta
+Брать самый свежий выпуск, включая пре-релизы|Get the newest build, pre-releases included|Usar la versión más reciente, incluidas las previas|Neueste Version, auch Vorabversionen|La version la plus récente, préversions incluses
+Проверка…|Checking…|Comprobando…|Prüfung…|Vérification…
+Выпусков на сайте нет|No releases on the site|No hay versiones en el sitio|Keine Versionen auf der Seite|Aucune version sur le site
+Доступно обновление|Update available|Actualización disponible|Update verfügbar|Mise à jour disponible
+Новой версии нет|No newer version|No hay versión nueva|Keine neuere Version|Pas de nouvelle version
+пре-релиз|pre-release|versión previa|Vorabversion|préversion
+релиз|release|estable|Release|version stable
+коммит|commit|commit|Commit|commit
+Обновить|Update|Actualizar|Aktualisieren|Mettre à jour
+Установить заново|Reinstall|Reinstalar|Neu installieren|Réinstaller
+Установлено|Installed|Instalado|Installiert|Installé
+Сохранить копию|Save a copy|Guardar copia|Kopie speichern|Enregistrer une copie
+Копировать в буфер|Copy to clipboard|Copiar al portapapeles|In Zwischenablage|Copier
+заменить исходный|replace the original|reemplazar el original|Original ersetzen|remplacer l’original
+В буфере обмена|In the clipboard|En el portapapeles|In der Zwischenablage|Dans le presse-papiers
+Буфер обмена занят|Clipboard is busy|Portapapeles ocupado|Zwischenablage belegt|Presse-papiers occupé
+Прежний файл оставлен|The old file was kept|Se conservó el archivo anterior|Alte Datei behalten|Ancien fichier conservé
+Сохранение|Saving|Guardado|Speichern|Enregistrement
+Заменять оригинал вместо копии|Replace the original instead of a copy|Reemplazar el original en vez de copiar|Original ersetzen statt Kopie|Remplacer l’original au lieu de copier
+Прежний файл попадает в корзину|The old file goes to the Recycle Bin|El archivo anterior va a la papelera|Die alte Datei kommt in den Papierkorb|L’ancien fichier va à la corbeille
+Обновления|Updates|Actualizaciones|Updates|Mises à jour
+Проверить сейчас|Check now|Comprobar ahora|Jetzt prüfen|Vérifier
+Формат|Format|Formato|Format|Format
 Сжать|Shrink|Reducir|Kleiner|Réduire
 Ещё|More|Más|Mehr|Plus
 Без звука|Mute|Sin sonido|Stumm|Muet
@@ -120,7 +143,13 @@ const WORDS: &str = "Формат|Format|Formato|Format|Format
 Линия|Line|Línea|Linie|Ligne
 Стр.|Page|Pág.|Seite|Page
 Рамка|Frame|Marco|Rahmen|Cadre
+Стиль|Style|Estilo|Stil|Style
+Классика|Classic|Clásico|Klassisch|Classique
+Орбита|Orbit|Órbita|Orbit|Orbite
+Жидкое|Liquid|Líquido|Flüssig|Liquide
+Моно|Mono|Mono|Mono|Mono
 все|all|todas|alle|toutes
+Все|All|Todas|Alle|Toutes
 Проверить обновления|Check for updates|Buscar actualizaciones|Nach Updates suchen|Rechercher des mises à jour
 Проверять обновления автоматически|Check for updates automatically|Buscar actualizaciones automáticamente|Automatisch nach Updates suchen|Rechercher automatiquement les mises à jour
 Установлена последняя версия|You have the latest version|Tiene la última versión|Sie haben die neueste Version|Vous avez la dernière version
@@ -215,7 +244,8 @@ pub fn quick() -> Vec<Item> {
         group("Утилиты", "", list(&[("Пипетка", "pick"), ("Без звука", "vol"), ("Блок", "lock"), ("Фокус", "focus")])),
         group("Тема", "", list(&[("Системная", "t0"), ("Тёмная", "t1"), ("Светлая", "t2"), ("Полночь", "t3"), ("Графит", "t4"), ("Оникс", "t5")])),
         group("Цвет", "", list(&[("Оранжевый", "a0"), ("Синий", "a1"), ("Зелёный", "a2"), ("Розовый", "a3"), ("Фиолетовый", "a4"), ("Бирюзовый", "a5"), ("Красный", "a6"), ("Свой…", "a7")])),
-        group("Материал", "", list(&[("Плотный", "m0"), ("Стекло", "m1"), ("Лёгкий", "m2")]))]
+        group("Материал", "", list(&[("Плотный", "m0"), ("Стекло", "m1"), ("Лёгкий", "m2")])),
+        group("Стиль", "", list(&[("Классика", "s0"), ("Орбита", "s1"), ("Стекло", "s2"), ("Жидкое", "s3"), ("Моно", "s4")]))]
 }
 
 #[cfg(test)]

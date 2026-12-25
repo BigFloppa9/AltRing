@@ -1,74 +1,190 @@
-# AltRing
+<h1 align="center">AltRing</h1>
 
-Радиальное меню для файлов в Windows. Потяните любой файл, зажмите **Alt**, и рядом с курсором появится кольцо: отпустите файл на нужном пункте, и всё готово. Ни окон с настройками, ни перекладывания файлов по программам.
+<p align="center"><b>Кольцо действий над файлами для Windows.</b><br>
+Перетаскивание файла с клавишей Alt открывает кольцо с доступными действиями.</p>
 
-![Кольцо для фото](docs/ring.png)
+<p align="center"><b>русский</b> · <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <img src="docs/assets/hero-ru.png" width="100%" alt="Кольца AltRing для фото, видео и быстрое кольцо"><br>
+  <sub><a href="docs/assets/showcase.mp4">Видео работы (74 с)</a></sub>
+</p>
+
+<p align="center">
+  <b><a href="../../releases">Скачать AltRing.exe</a></b> · Windows 10/11, около 38 МБ
+</p>
 
 ## Как пользоваться
 
-1. Начните тащить файл (или несколько) и зажмите **Alt**: у курсора появится кольцо.
-2. Наведите на сектор, из него выедут кружки с вариантами, отпустите файл на кружке.
-3. Отпустить файл в центре кольца значит отмена.
-4. **Win+Alt** без файла открывает быстрое кольцо: не давать компьютеру спать, музыка, утилиты, тема, цвет и материал.
+1. Скачать `AltRing.exe` из [Releases](../../releases) и запустить. Значок появится в трее.
+2. Начать перетаскивать файл и зажать **Alt**: появится кольцо.
+3. Отпустить файл на нужном действии. Результат ляжет рядом с исходником.
 
-Результат кладётся рядом с исходным файлом (на рабочем столе встаёт в свободную клетку). Долгие работы показывают уведомление с полосой хода и оставшимся временем; недоделанный файл лежит во временной папке и появляется на месте только готовым.
-
-![Быстрое кольцо](docs/quick-ring.png)
+**Win + Alt** без файла открывает быстрое кольцо: достаточно навести курсор на действие и отпустить клавиши.
 
 ## Что умеет
 
-**Фото:** формат (JPG, PNG, WebP и другие), сжатие и размер, кадрирование с поворотом, фильтры, **рамка** (градиентная подложка со скруглёнными углами и тенью), **удаление фона**, коллаж из нескольких фото, QR-коды, «Без меток» (удаляет EXIF и закрывает почту, телефоны, карты, номера машин).
+| Объект | Действия |
+|---|---|
+| **Фото** | JPG / PNG / WebP, сжатие, размер, кадр, поворот, фильтры, коллаж, поверх окон, рисование, PDF, удаление метаданных и фона, QR |
+| **Видео** | MP4 / GIF / MP3, сжатие H.264 / HEVC / AV1 или под 10 / 25 / 50 МБ, обрезка, скорость, кадр, звук, плеер, разрезать, склеить, кадры |
+| **Аудио** | MP3 / WAV / M4A / FLAC, сжатие, обрезка, скорость, громкость, выравнивание, плеер, разрезать, склеить |
+| **PDF** | объединить, разделить, повернуть, сжать, подписать, порядок страниц |
+| **Папка** | сортировка по типу, дате, расширению или правилам с отменой, ZIP |
+| **Любой файл** | ZIP, дубль, копировать путь или имя, копировать в…, перенести, терминал |
+| **Без файла** | пипетка, музыка, фокус, блокировка, «не спать», темы, цвета, материалы |
 
-**Видео и аудио:** обрезка по времени, кадр с поворотом, громкость, выравнивание, сжатие до размера (10, 25, 50 МБ) или в AV1 и HEVC на видеокарте, плеер. У видео с несколькими звуковыми дорожками (например, система и микрофон отдельно) дорожку можно выбрать: слушать одну, сохранять одну или все.
+<table>
+  <tr>
+    <td><img src="docs/assets/photo-ru.png" alt="Фото"></td>
+    <td><img src="docs/assets/video-ru.png" alt="Видео"></td>
+    <td><img src="docs/assets/pdf-ru.png" alt="PDF"></td>
+  </tr>
+  <tr align="center"><td>Фото</td><td>Видео</td><td>PDF</td></tr>
+  <tr>
+    <td><img src="docs/assets/audio-ru.png" alt="Аудио"></td>
+    <td><img src="docs/assets/folder-ru.png" alt="Папка"></td>
+    <td><img src="docs/assets/quick-ru.png" alt="Win + Alt"></td>
+  </tr>
+  <tr align="center"><td>Аудио</td><td>Папка</td><td>Win + Alt</td></tr>
+</table>
 
-**PDF:** сжатие, склейка и разрезание, порядок страниц, **подпись от руки** прямо на странице, фото в PDF.
+Языки интерфейса: русский, English, Español, Deutsch, Français.
 
-**Рисовать** (пометки на фото): перо, стрелка, прямоугольник и круг (с заливкой или без), маркер, текст и **«Скрыть»**: программа находит слова на снимке, подсвечивает пароли и личные данные, а вы одним щелчком или протяжкой закрываете их мозаикой. Масштаб: Ctrl + колесо или Ctrl и плюс/минус.
+## Сравнение с ImageMagick
 
-![Рисовать](docs/draw.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/time-ru-dark.svg">
+  <img alt="Время обработки: AltRing и ImageMagick" src="docs/assets/time-ru-light.svg">
+</picture>
 
-![Скрыть личные данные](docs/hide.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mem-ru-dark.svg">
+  <img alt="Пиковая память: AltRing и ImageMagick" src="docs/assets/mem-ru-light.svg">
+</picture>
 
-**Файлы и папки:** ZIP, дубль, копия пути, переименование, копия или перенос в выбранную папку, разбор папки по типу, дате, расширению или своим правилам.
-
-**Остальное:** режим «Фокус» (всё затемнено, кроме активного окна), 5 языков интерфейса (русский, английский, испанский, немецкий, французский, а также «как в системе»), темы, цвета и материалы колец, проверка обновлений.
-
-![Кадр](docs/crop.png)
-
-![Подпись PDF](docs/sign-pdf.png)
-
-![Уведомления](docs/notifications.png)
-
-## Чем AltRing хорош
-
-| | AltRing | Luma Ring |
+| Размер результата, МБ | AltRing | ImageMagick |
 |---|---|---|
-| Платформа | Windows 10 и 11 | macOS |
-| Цена | бесплатно | платная |
-| Исходный код | открыт, всё собирается из этого репозитория | закрыт |
+| PNG → JPG | 3,7 | 3,5 |
+| Размер 50% | 4,1 | 3,8 |
+| Поворот 90° | 17,5 | 15,1 |
 
-Что ещё важно:
+AltRing быстрее на изменении размера и повороте и расходует меньше памяти, но файлы у него на 6–16% больше. Настройки сжатия у программ разные.
 
-- **Всё на вашем компьютере.** Текст на снимках распознаёт сам Windows, модель удаления фона скачивается один раз и дальше работает без сети. Ни облака, ни учётных записей.
-- **Личное не уходит в файл.** Пометки и «Без меток» закрывают пароли, почты, телефоны, карты мозаикой, а не рамкой поверх: под ней ничего не восстановить.
-- **Один exe.** Без установщика и служб, живёт в трее.
-- **5 языков:** русский, английский, испанский, немецкий, французский (или по системе).
-- **Сам следит за обновлениями** через выпуски этого репозитория и обновляется только с вашего согласия.
+<sub>Консольная сборка, Linux x86-64, 1 ядро Xeon 2.1 ГГц, PNG 4000×2250 (22,8 МБ), медиана 7 запусков, ImageMagick 6.9.13, без модуля удаления фона. Само кольцо и Windows не замерялись.</sub>
 
-AltRing сделан независимо, по мотивам идеи Mac-программы Luma Ring: код, оформление и значки свои, с автором программы проект не связан.
+## Сравнение с Luma Ring
 
-## Установка
+| | AltRing | [Luma Ring](https://lumaring.app/) |
+|---|---|---|
+| Система | Windows 10/11 | macOS 14+, Apple Silicon |
+| Цена | бесплатно | &#36;10 (&#36;14 после 25 декабря 2026) |
+| Исходный код | открыт, MIT | на сайте не опубликован |
 
-1. Скачайте `AltRing.exe` со страницы [Releases](../../releases) и запустите. Программа живёт в трее.
-2. Для видео и аудио нужен ffmpeg: AltRing находит его в системе, а если не находит, ставит сам через winget.
-3. Автозапуск и язык включаются в меню значка в трее (правый щелчок).
+В AltRing есть, например, подпись PDF от руки, удаление фона, рамка для скриншотов, закрытие паролей и личных данных мозаикой, выбор звуковой дорожки и проверка обновлений.
 
-Обновления: при запуске программа смотрит последний выпуск этого репозитория (тег вида `v1.2.0`). Если он новее, показывает уведомление с кнопками «Да», «Нет» и «…» (напомнить позже или не напоминать). «Да» закрывает программу, подменяет exe и запускает заново. Проверить вручную: меню в трее, «Проверить обновления». Чтобы автообновление работало, в выпуске должен лежать файл `AltRing.exe`.
+<sub>Данные о Luma Ring взяты с её сайта и страницы релизов в декабре 2026.</sub>
+
+## Сеть и данные
+
+- Если нет **ffmpeg**, программа при запуске сама ставит его через `winget`.
+- Для удаления фона один раз скачивается модель (44 МБ), дальше всё работает локально на процессоре.
+- Настройки и модель лежат в `%LOCALAPPDATA%\Programs\AltRing`.
+
+## Устройство
+
+Стрелка означает «использует». Фиолетовые модули относятся к интерфейсу, зелёные к обработке файлов, серые пунктиром это внешние программы.
+
+```mermaid
+flowchart TB
+  main["main.rs<br/>запуск"]
+  cli["cli.rs<br/>консольная версия"]
+  subgraph ui["Интерфейс (Windows)"]
+    win["win.rs<br/>окна, трей, мышь"]
+    draw["draw.rs<br/>кольцо и уведомления"]
+    editor["editor.rs<br/>редакторы"]
+    items["items.rs<br/>пункты меню и языки"]
+    icons["icons.rs<br/>значки"]
+    desktop["desktop.rs<br/>рабочий стол"]
+    update["update.rs<br/>обновления"]
+    winrt["winrt.rs<br/>распознавание текста"]
+  end
+  subgraph work["Обработка файлов"]
+    media["media.rs<br/>действия над файлами"]
+    photo["photo.rs<br/>фото"]
+    bg["bg.rs<br/>удаление фона"]
+    pdfshrink["pdfshrink.rs<br/>сжатие PDF"]
+    pdfsign["pdfsign.rs<br/>подпись PDF"]
+    privacy["privacy.rs<br/>личные данные"]
+  end
+  subgraph ext["Внешние программы"]
+    ffmpeg["ffmpeg, ffplay"]
+    curl["curl"]
+    ocr["Windows OCR"]
+  end
+  main -->|Windows| win
+  main -->|Linux| cli
+  win --> draw & editor & items & icons & desktop & update & winrt & media & photo & pdfsign
+  cli --> media & items
+  draw --> icons & photo
+  editor <--> draw
+  editor --> items & media & pdfsign & privacy
+  desktop --> win
+  update --> media
+  winrt --> privacy
+  media <--> bg
+  media --> photo & pdfshrink & pdfsign & privacy & winrt & items & editor
+  bg --> photo
+  media --> ffmpeg
+  update --> curl
+  bg --> curl
+  winrt --> ocr
+  classDef entry fill:#7f0afd,stroke:#7f0afd,color:#ffffff
+  classDef gui fill:#7f0afd1f,stroke:#7f0afd,color:#7f0afd
+  classDef proc fill:#2ea0431f,stroke:#2ea043,color:#2ea043
+  classDef out fill:#8b949e1f,stroke:#8b949e,color:#8b949e,stroke-dasharray:4 3
+  class main,cli entry
+  class win,draw,editor,items,icons,desktop,update,winrt gui
+  class media,photo,bg,pdfshrink,pdfsign,privacy proc
+  class ffmpeg,curl,ocr out
+```
 
 ## Сборка
 
-См. [BUILD.md](BUILD.md). Коротко: `cargo build --release --target x86_64-pc-windows-gnu` (нужен mingw-w64, его `windres` вшивает значок и версию). Сборка из Linux описана в [docs/build-windows-exe-on-linux.md](docs/build-windows-exe-on-linux.md).
+Нужен Rust 1.95 или новее: точная версия не нужна, подойдёт любая свежая. Минимум задают зависимости, `Build.bat` ставит 1.97 или новее. На 1.91 зависимости не собираются.
 
-## English
+### Windows
 
-AltRing is a radial file menu for Windows: drag a file, hold **Alt**, drop it on an action. It converts and shrinks photos, video and audio, edits PDFs (signature, compression), crops and annotates images (text, shapes, one-click hiding of passwords and personal data found by OCR), removes backgrounds, adds a gradient frame, and runs entirely on your machine. Free, open source, single exe, 5 languages, checks GitHub releases for updates. Build notes: [BUILD.md](BUILD.md).
+Запустить `Build.bat` из папки проекта. Скрипт проверит Rust и MinGW-w64, перед каждой установкой спросит согласие и покажет примерный размер (Enter означает «да»), соберёт программу и положит `AltRing.exe` в выбранную папку (по умолчанию «Загрузки»).
+
+Вручную, если Rust и MinGW-w64 уже установлены и `C:\msys64\mingw64\bin` есть в PATH:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+cargo +stable-x86_64-pc-windows-gnu build --release --target x86_64-pc-windows-gnu
+```
+
+### Сборка exe из Linux
+
+```sh
+sudo apt install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+rustup target add x86_64-pc-windows-gnu
+./build.sh windows
+```
+
+### Linux (консольная версия, без кольца)
+
+```sh
+./build.sh linux
+./dist/altring --help
+./dist/altring jpg photo.png
+./dist/altring cut video.mp4 5 20
+```
+
+Для видео и аудио нужен `ffmpeg`, для удаления фона `curl`. Справка программы на русском.
+
+Тесты: `cargo test --release`
+
+## Лицензия
+
+[MIT](LICENSE)
