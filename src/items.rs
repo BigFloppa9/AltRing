@@ -3,7 +3,25 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub static LANG: AtomicUsize = AtomicUsize::new(0);
 
 /// ru|en|es|de|fr
-const WORDS: &str = "Участвовать в бета-версиях|Join beta versions|Participar en versiones beta|An Beta-Versionen teilnehmen|Participer aux versions bêta
+const WORDS: &str = "Описания нет|No description|Sin descripción|Keine Beschreibung|Aucune description
+Заменить модуль|Replace module|Reemplazar módulo|Modul ersetzen|Remplacer le module
+Модуль установлен|Module installed|Módulo instalado|Modul installiert|Module installé
+Модули|Modules|Módulos|Module|Modules
+Модулей пока нет|No modules yet|Aún no hay módulos|Noch keine Module|Aucun module
+доступ|access|acceso|Zugriff|accès
+Из файла|From file|Desde archivo|Aus Datei|Depuis un fichier
+По ссылке|From link|Desde enlace|Per Link|Par lien
+Шаблон|Template|Plantilla|Vorlage|Modèle
+Ссылка берётся из буфера обмена|The link is taken from the clipboard|El enlace se toma del portapapeles|Der Link kommt aus der Zwischenablage|Le lien vient du presse-papiers
+Применить|Apply|Aplicar|Anwenden|Appliquer
+Модуль не установлен|Module not installed|Módulo no instalado|Modul nicht installiert|Module non installé
+Установить модуль|Install module|Instalar módulo|Modul installieren|Installer le module
+Удалить модуль|Delete module|Eliminar módulo|Modul löschen|Supprimer le module
+Автор|Author|Autor|Autor|Auteur
+Кнопки|Buttons|Botones|Knöpfe|Boutons
+В буфере нет ссылки на .lua|No .lua link in the clipboard|No hay enlace .lua en el portapapeles|Kein .lua-Link in der Zwischenablage|Aucun lien .lua dans le presse-papiers
+Модулю это запрещено|Not allowed for a module|No permitido para un módulo|Für Module nicht erlaubt|Interdit à un module
+Участвовать в бета-версиях|Join beta versions|Participar en versiones beta|An Beta-Versionen teilnehmen|Participer aux versions bêta
 Брать самый свежий выпуск, включая пре-релизы|Get the newest build, pre-releases included|Usar la versión más reciente, incluidas las previas|Neueste Version, auch Vorabversionen|La version la plus récente, préversions incluses
 Проверка…|Checking…|Comprobando…|Prüfung…|Vérification…
 Выпусков на сайте нет|No releases on the site|No hay versiones en el sitio|Keine Versionen auf der Seite|Aucune version sur le site

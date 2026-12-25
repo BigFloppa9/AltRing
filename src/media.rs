@@ -106,7 +106,7 @@ pub fn data_dir() -> PathBuf {
 
 pub fn ffmpeg_path() -> Option<PathBuf> { ffmpeg() }
 
-fn ffmpeg() -> Option<PathBuf> {
+pub(crate) fn ffmpeg() -> Option<PathBuf> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
     let own = data_dir().join(r"tools\ffmpeg");
     let mut places = vec![PathBuf::from("ffmpeg"), own.join(r"bin\ffmpeg.exe"), local.join(r"Microsoft\WinGet\Links\ffmpeg.exe"), r"C:\ffmpeg\bin\ffmpeg.exe".into()];
@@ -638,6 +638,30 @@ pub fn replace(original: &Path, out: &Path, recycle: impl FnOnce(&Path) -> bool)
         return (out.to_path_buf(), false);
     }
     (original.to_path_buf(), recycle(&old))
+}
+
+/// ffmpeg для модулей: параметры уже проверены в modules::check_args
+pub fn run_module_ffmpeg(args: &[String]) -> Result<(), String> {
+    let tool = ffmpeg().ok_or("ffmpeg")?;
+    let out = quiet(tool).args(["-loglevel", "error", "-nostdin", "-n"]).args(args).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("ffmpeg").to_string()) }
+}
+
+/// прослушивание в окне модуля: с места from через фильтр chain (пустой - без изменений)
+pub fn preview_audio(f: &Path, from: f64, chain: &str) -> std::io::Result<std::process::Child> {
+    let mut c = quiet(player().ok_or_else(|| std::io::Error::other("ffmpeg"))?);
+    c.args(["-loglevel", "quiet", "-nodisp", "-vn", "-autoexit", "-ss"]).arg(format!("{from:.3}"));
+    if !chain.is_empty() { c.args(["-af", chain]); }
+    let child = c.arg(f).spawn()?;
+    tie(&child);
+    Ok(child)
+}
+
+/// звук файла в одну дорожку для спектра (не длиннее 6 минут)
+pub fn decode_mono(f: &Path, rate: u32) -> Vec<i16> {
+    let Some(tool) = ffmpeg() else { return Vec::new() };
+    let out = quiet(tool).args(["-loglevel", "quiet", "-nostdin", "-t", "360", "-i"]).arg(f).args(["-vn", "-ac", "1", "-ar", &rate.to_string(), "-f", "s16le", "-"]).output();
+    out.map(|o| o.stdout.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect()).unwrap_or_default()
 }
 
 pub fn has_undo(dir: &Path) -> bool { dir.join(".altring-undo.tsv").exists() }

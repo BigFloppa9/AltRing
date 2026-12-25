@@ -1,4 +1,4 @@
-use crate::{desktop, draw::{self, Arc, Center}, editor::{self, Cmd, Ed, Mode}, items::{self, t, Item}, media, pdfsign, photo::{self, outer, sector}, settings, winrt};
+use crate::{desktop, draw::{self, Arc, Center}, editor::{self, Cmd, Ed, Mode}, items::{self, t, Item}, media, modules, panel, pdfsign, photo::{self, outer, sector}, settings, winrt};
 use windows::{core::implement, Win32::{Foundation::{HWND as ComWnd, POINTL}, System::{Com::*, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}}};
 use std::{collections::HashMap, mem::zeroed, path::PathBuf, ptr::{null, null_mut}, sync::{Mutex, OnceLock, atomic::Ordering::Relaxed}};
 use windows_sys::Win32::{Foundation::*, Globalization::GetUserDefaultUILanguage, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW, Power::*},
@@ -11,7 +11,10 @@ use crate::icons::ACCENTS;
 /// непрозрачность подложки по материалам: плотный, стекло, прозрачный
 const MAT_A: [u8; 3] = [238, 150, 80];
 fn body() -> u8 { MAT_A[MATERIAL.load(Relaxed).min(2)] }
-fn accent_rgb() -> (u8, u8, u8) { let n = ACCENT.load(Relaxed); if n >= 7 { crate::icons::custom_rgb() } else { ACCENTS[n].1 } }
+fn accent_rgb() -> (u8, u8, u8) {
+    let m = MOD_ACCENT.load(Relaxed);
+    if m != 0 { return ((m >> 16) as u8, (m >> 8) as u8, m as u8); }
+    let n = ACCENT.load(Relaxed); if n >= 7 { crate::icons::custom_rgb() } else { ACCENTS[n].1 } }
 use crate::draw::FONT;
 use crate::update;
 static PALETTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -138,7 +141,7 @@ unsafe fn present(hwnd: HWND, palette: usize) {
         const MK: [&str; 3] = ["m0", "m1", "m2"];
         const SK: [&str; 5] = ["s0", "s1", "s2", "s3", "s4"];
         let key = |i: &Item| if i.label == t("Файл") { "file" } else if i.label == t("Ещё") || i.label == t("Утилиты") { "more" }
-            else if i.act.is_empty() { match i.sub.first().map_or("", |c| c.act) { "t0" => TK[THEME.load(Relaxed).min(5)], "a0" => AK[ACCENT.load(Relaxed).min(7)], "m0" => MK[MATERIAL.load(Relaxed).min(2)], "s0" => SK[draw::STYLE.load(Relaxed).min(4)], other => other } } else { i.act };
+            else if i.act.is_empty() { match i.sub.first().map_or("", |c| c.act) { "t0" => TK[THEME.load(Relaxed).min(5)], "a0" => AK[ACCENT.load(Relaxed).min(7)], "m0" => MK[MATERIAL.load(Relaxed).min(2)], "s0" => SK[draw::STYLE.load(Relaxed).min(4)], other => other } } else { if i.act == "modinstall" { "zip" } else { modules::button(i.act).map_or(i.act, |(_, b)| b.icon) } };
         let icons: Vec<&str> = s.ring.iter().map(key).collect();
         let sub_icons: Vec<&str> = s.open.map_or(Vec::new(), |o| s.ring[o].sub.iter().map(key).collect());
         let old_icons: Vec<&str> = s.leave.filter(|&o| o < s.ring.len()).map_or(Vec::new(), |o| s.ring[o].sub.iter().map(key).collect());
@@ -1162,6 +1165,22 @@ unsafe fn pin(file: &std::path::Path) {
 fn listing(dir: &std::path::Path) -> Vec<PathBuf> { std::fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default() }
 
 fn start(files: Vec<PathBuf>, act: &'static str) {
+    if act == "modinstall" {
+        // вопрос задаётся из своего потока, чтобы не держать Проводник, откуда тянули файл
+        std::thread::spawn(move || for f in files {
+            if let Ok(source) = std::fs::read_to_string(&f) { install_module(&f.file_name().unwrap_or_default().to_string_lossy(), &source); }
+        });
+        return;
+    }
+    if let Some((module, button)) = modules::button(act) {
+        if button.window.is_empty() { run_module(module, button, files, Vec::new()); }
+        else {
+            let values = button.window.iter().map(|c| c.value).collect();
+            let listen = files.first().filter(|_| !button.preview.is_empty()).map(|f| Listen::new(f));
+            unsafe { open_panel(Panel::Form { module, button, files, values, grab: None, listen }); }
+        }
+        return;
+    }
     let name = files.first().and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy().into_owned();
     // (закончено, номер карточки): «Обработка» появляется, только если работа длится дольше 2 секунд
     let shared = std::sync::Arc::new(Mutex::new((false, None::<u32>)));
@@ -1256,6 +1275,12 @@ impl IDropTarget_Impl for Target_Impl {
                 let ext = if exts.windows(2).all(|w| w[0] == w[1]) { exts.first().cloned().unwrap_or_default() } else { String::new() };
                 let undo = files.first().is_some_and(|f| media::has_undo(f));
                 s.ring = if files.is_empty() { Vec::new() } else { items::ring(kind, &CODECS.lock().unwrap_or_else(|e| e.into_inner()), &ext, undo, files.len()) };
+                if !files.is_empty() {
+                    let installed = modules::all();
+                    modules::apply(&mut s.ring, kind, &installed);
+                    if files.iter().all(|f| modules::looks_like(f)) { s.ring.insert(0, Item { label: t("Установить модуль").into(), act: "modinstall", sub: Vec::new() }); }
+                    MOD_ACCENT.store(modules::accent(&installed).map_or(0, |(r, g, b)| 1 << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32), Relaxed);
+                }
                 s.files = files;
             }
         }
@@ -1442,9 +1467,309 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
 }
 
 /// в трее только частое: настройки, автозапуск, выход
+/// цвет выделения, заданный модулем (старший байт - признак)
+static MOD_ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn run_module(module: PathBuf, button: modules::Button, files: Vec<PathBuf>, values: Vec<f32>) {
+    let id = card(None, t("Обработка").into(), button.title.clone(), None, true);
+    std::thread::spawn(move || {
+        match modules::run(&module, &button, &files, &values) {
+            Ok((made, said)) => {
+                if let Some(first) = files.first() { desktop::settle(first, &made); }
+                let title = said.last().cloned().unwrap_or_else(|| t("Готово").into());
+                card(Some(id), title, button.title, made.into_iter().next(), false);
+            }
+            Err(e) => { card(Some(id), e, button.title, None, false); }
+        }
+    });
+}
+
+enum Panel {
+    Manager(Option<usize>),
+    Form { module: PathBuf, button: modules::Button, files: Vec<PathBuf>, values: Vec<f32>, grab: Option<usize>, listen: Option<Box<Listen>> },
+}
+/// прослушивание в окне модуля
+#[derive(Default)]
+struct Listen {
+    /// звук для спектра; пока читается, пуст
+    samples: std::sync::Arc<std::sync::OnceLock<Vec<i16>>>,
+    player: Option<std::process::Child>,
+    /// с какого места и когда запущено
+    from: f64, since: Option<Instant>,
+    /// фильтр, с которым играет сейчас
+    chain: String, restarted: Option<Instant>,
+}
+const RATE: u32 = 44100;
+impl Listen {
+    fn new(file: &std::path::Path) -> Box<Listen> {
+        let l = Listen::default();
+        let (samples, file) = (l.samples.clone(), file.to_path_buf());
+        std::thread::spawn(move || { let _ = samples.set(media::decode_mono(&file, RATE)); });
+        Box::new(l)
+    }
+    fn length(&self) -> f64 { self.samples.get().map_or(0.0, |s| s.len() as f64 / RATE as f64) }
+    fn position(&self) -> f64 { self.from + self.since.map_or(0.0, |s| s.elapsed().as_secs_f64()) }
+    fn stop(&mut self) {
+        self.from = self.position();
+        self.since = None;
+        if let Some(mut p) = self.player.take() { let _ = p.kill(); let _ = p.wait(); }
+    }
+    fn play(&mut self, file: &std::path::Path, chain: String) {
+        self.stop();
+        if self.length() > 0.0 && self.from >= self.length() - 0.1 { self.from = 0.0; }
+        self.player = media::preview_audio(file, self.from, &chain).ok();
+        self.since = self.player.is_some().then(Instant::now);
+        (self.chain, self.restarted) = (chain, Some(Instant::now()));
+    }
+    fn view(&self, active: Option<usize>) -> panel::Preview {
+        let (at, length) = (self.position(), self.length());
+        let start = (at * RATE as f64) as usize;
+        let spectrum = match (self.since, self.samples.get()) {
+            (Some(_), Some(s)) if start + 2048 <= s.len() => panel::spectrum(&s[start..start + 2048], RATE),
+            _ => Vec::new(),
+        };
+        let at = if length > 0.0 { at.min(length) } else { at };
+        panel::Preview { playing: self.since.is_some(), ratio: if length > 0.0 { (at / length) as f32 } else { 0.0 }, time: format!("{}:{:02}", at as u64 / 60, at as u64 % 60), spectrum, active }
+    }
+}
+/// окно модулей просит перерисоваться (после установки из другого потока)
+const PANEL_REFRESH: u32 = WM_APP + 9;
+static PANEL: Mutex<Option<(isize, Panel)>> = Mutex::new(None);
+fn panel_state() -> std::sync::MutexGuard<'static, Option<(isize, Panel)>> { PANEL.lock().unwrap_or_else(|e| e.into_inner()) }
+
+fn panel_layout(p: &Panel) -> panel::Layout {
+    match p {
+        Panel::Manager(open) => panel::manager(&modules::all(), *open),
+        Panel::Form { button, values, listen, grab, .. } => panel::form(&button.title, &button.window, values, listen.as_ref().map(|l| l.view(*grab)).as_ref()),
+    }
+}
+
+/// перерисовать окно; размер меняется вместе с числом модулей
+unsafe fn panel_draw(hwnd: HWND) {
+    let Some(font) = FONT.get() else { return };
+    let map = match panel_state().as_ref() {
+        Some((_, p)) => panel::render(font, &panel_layout(p), PALETTE.load(Relaxed), accent_rgb(), settings_scale()),
+        None => return,
+    };
+    SetWindowPos(hwnd, null_mut(), 0, 0, map.width() as i32, map.height() as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    blit(hwnd, &map, 255);
+}
+
+/// окно модулей одно: новое заменяет прежнее
+unsafe fn open_panel(p: Panel) {
+    let old = panel_state().as_ref().map(|(h, _)| *h);
+    if let Some(h) = old { DestroyWindow(h as HWND); }
+    let mut area: RECT = zeroed();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+    let l = panel_layout(&p);
+    let k = settings_scale();
+    let (w, h) = ((l.w * k).round() as i32, (l.h * k).round() as i32);
+    let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, wide("AltRingPanel").as_ptr(), null(), WS_POPUP,
+        area.left + (area.right - area.left - w) / 2, (area.top + (area.bottom - area.top - h) / 2).max(area.top), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+    *panel_state() = Some((hwnd as isize, p));
+    panel_draw(hwnd);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    // для спектра во время прослушивания
+    SetTimer(hwnd, 4, 40, None);
+}
+
+fn ask(question: &str) -> bool { unsafe { MessageBoxW(null_mut(), wide(question).as_ptr(), wide("AltRing").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES } }
+
+/// установка только после вопроса: кто автор, что умеет и что модулю нужно; модуль с тем же именем заменяется
+fn install_module(name: &str, source: &str) {
+    let m = modules::parse(std::path::Path::new(name), source);
+    if !m.error.is_empty() { card(None, t("Модуль не установлен").into(), m.error, None, false); return; }
+    let old = modules::all().into_iter().find(|o| o.name == m.name);
+    let buttons: Vec<&str> = m.buttons.iter().map(|b| b.title.as_str()).collect();
+    let head = match &old {
+        Some(o) => format!("{}: {}\n{} → {}", t("Заменить модуль"), m.name, o.version, m.version),
+        None => format!("{}: {} {}", t("Установить модуль"), m.name, m.version),
+    };
+    let question = format!("{head}\n\n{}\n\n{}: {}\n{}: {}\n{}: {}", m.description, t("Автор"), m.author, t("доступ"), m.needs, t("Кнопки"), buttons.join(", "));
+    if !ask(&question) { return; }
+    let _ = std::fs::create_dir_all(modules::dir());
+    // замена идёт в тот же файл, выключенный модуль остаётся выключенным
+    let target = old.map_or_else(|| {
+        let stem: String = std::path::Path::new(name).file_stem().unwrap_or_default().to_string_lossy().chars().filter(|c| c.is_alphanumeric() || "-_".contains(*c)).take(40).collect();
+        let stem = if stem.is_empty() { "module".to_string() } else { stem };
+        (1..100).map(|i| modules::dir().join(if i == 1 { format!("{stem}.lua") } else { format!("{stem}_{i}.lua") }))
+            .find(|p| !p.exists() && !p.with_extension("lua.off").exists()).unwrap_or_else(|| modules::dir().join(format!("{stem}.lua")))
+    }, |o| o.file);
+    if std::fs::write(target, source).is_err() { card(None, t("Модуль не установлен").into(), String::new(), None, false); return; }
+    card(None, t("Модуль установлен").into(), m.name, None, false);
+    let open = panel_state().as_ref().map(|(h, _)| *h);
+    if let Some(h) = open { unsafe { PostMessageW(h as HWND, PANEL_REFRESH, 0, 0); } }
+}
+
+unsafe fn pick_module() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut buffer = [0u16; 1024];
+    let filter: Vec<u16> = "AltRing module (*.lua)\0*.lua\0\0".encode_utf16().collect();
+    let mut o: OPENFILENAMEW = zeroed();
+    o.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    o.lpstrFilter = filter.as_ptr();
+    o.lpstrFile = buffer.as_mut_ptr();
+    o.nMaxFile = buffer.len() as u32;
+    o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    (GetOpenFileNameW(&mut o) != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..buffer.iter().position(|&c| c == 0).unwrap_or(0)])))
+}
+
+unsafe fn clipboard_text() -> String {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    if OpenClipboard(null_mut()) == 0 { return String::new(); }
+    let h = GetClipboardData(13 /* CF_UNICODETEXT */);
+    let mut out = String::new();
+    if !h.is_null() {
+        let p = GlobalLock(h as _) as *const u16;
+        if !p.is_null() {
+            let n = (0..2000).take_while(|&i| *p.add(i) != 0).count();
+            out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            GlobalUnlock(h as _);
+        }
+    }
+    CloseClipboard();
+    out.trim().to_string()
+}
+
+fn install_from_link(link: String) {
+    // ссылка на страницу файла GitHub превращается в ссылку на сам файл
+    let url = if link.starts_with("https://github.com/") { link.replacen("github.com", "raw.githubusercontent.com", 1).replacen("/blob/", "/", 1) } else { link };
+    if !url.starts_with("https://") || !url.ends_with(".lua") { card(None, t("Модуль не установлен").into(), t("В буфере нет ссылки на .lua").into(), None, false); return; }
+    std::thread::spawn(move || {
+        let out = media::quiet("curl.exe").args(["-sS", "-L", "-f", "-m", "20", "--max-filesize", "262144", "--proto", "=https", &url]).output();
+        match out {
+            Ok(o) if o.status.success() => install_module(url.rsplit('/').next().unwrap_or("module.lua"), &String::from_utf8_lossy(&o.stdout)),
+            _ => { card(None, t("Не удалось скачать").into(), String::new(), None, false); }
+        }
+    });
+}
+
+unsafe fn panel_click(hwnd: HWND, tag: panel::Tag) {
+    use panel::Tag;
+    let nth = |i: usize| modules::all().into_iter().nth(i);
+    match tag {
+        Tag::None => return,
+        Tag::Close => { DestroyWindow(hwnd); return; }
+        Tag::Toggle(i) => if let Some(m) = nth(i) {
+            let name = m.file.to_string_lossy();
+            let to = name.strip_suffix(".off").map_or_else(|| format!("{name}.off"), str::to_string);
+            let _ = std::fs::rename(&m.file, to);
+        },
+        Tag::Delete(i) => if let Some(m) = nth(i) { if ask(&format!("{} «{}»?", t("Удалить модуль"), m.name)) { let _ = std::fs::remove_file(m.file); } },
+        Tag::AddFile => if let Some(f) = pick_module() {
+            if let Ok(source) = std::fs::read_to_string(&f) { install_module(&f.file_name().unwrap_or_default().to_string_lossy(), &source); }
+        },
+        Tag::AddLink => install_from_link(clipboard_text()),
+        Tag::Template => {
+            let _ = std::fs::create_dir_all(modules::dir());
+            let file = modules::dir().join("template.lua.off");
+            if !file.exists() { let _ = std::fs::write(&file, modules::TEMPLATE); }
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", file.display())).spawn();
+        }
+        Tag::Info(i) => if let Some((_, Panel::Manager(open))) = panel_state().as_mut() { *open = if *open == Some(i) { None } else { Some(i) }; },
+        Tag::Control(_) | Tag::Apply | Tag::Graph | Tag::Play | Tag::Seek => {}
+    }
+    panel_draw(hwnd);
+}
+
+unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let k = settings_scale();
+    let (x, y) = ((l as i16) as f32 / k, ((l >> 16) as i16) as f32 / k);
+    match msg {
+        WM_NCHITTEST => {
+            let mut r: RECT = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let (px, py) = (((l as i16) as i32 - r.left) as f32 / k, (((l >> 16) as i16) as i32 - r.top) as f32 / k);
+            let header = py < 54.0 && px < (r.right - r.left) as f32 / k - 56.0;
+            return if header { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+        }
+        WM_KEYDOWN if w as u16 == VK_ESCAPE => { DestroyWindow(hwnd); }
+        PANEL_REFRESH => panel_draw(hwnd),
+        WM_DESTROY => {
+            let mut p = panel_state();
+            if p.as_ref().is_some_and(|(h, _)| *h == hwnd as isize) {
+                if let Some((_, Panel::Form { listen: Some(l), .. })) = p.as_mut() { l.stop(); }
+                *p = None;
+            }
+        }
+        WM_TIMER => {
+            let mut playing = false;
+            if let Some((_, Panel::Form { listen: Some(l), .. })) = panel_state().as_mut() {
+                playing = l.since.is_some();
+                if playing && l.length() > 0.0 && l.position() >= l.length() { l.stop(); }
+            }
+            if playing { panel_draw(hwnd); }
+        }
+        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+            // замок отпускается до вызовов Windows: они сами присылают окну сообщения
+            let (mut tag, mut apply, mut changed) = (panel::Tag::None, None, false);
+            if let Some((_, p)) = panel_state().as_mut() {
+                // список модулей читается с диска, поэтому движение мыши по нему ничего не считает
+                if msg != WM_LBUTTONDOWN && matches!(p, Panel::Manager(_)) { return 0; }
+                let layout = panel_layout(p);
+                let under = panel::hit(&layout, x, y).cloned();
+                if msg == WM_LBUTTONDOWN { tag = under.as_ref().map_or(panel::Tag::None, |e| e.tag); }
+                if let Panel::Form { module, button, files, values, grab, listen } = p {
+                    let file = files.first().cloned().unwrap_or_default();
+                    let mut start = false;
+                    if msg == WM_LBUTTONDOWN {
+                        match tag {
+                            panel::Tag::Control(i) => match button.window[i].kind.as_str() {
+                                "toggle" => values[i] = 1.0 - values[i],
+                                "choice" => values[i] = if values[i] >= button.window[i].max { 1.0 } else { values[i] + 1.0 },
+                                _ => *grab = Some(i),
+                            },
+                            panel::Tag::Graph => *grab = under.as_ref().and_then(|e| panel::nearest(e, x)),
+                            panel::Tag::Play => if let Some(l) = listen { if l.since.is_some() { l.stop(); } else { start = true; } },
+                            panel::Tag::Seek => if let (Some(l), Some(e)) = (listen.as_mut(), under.as_ref()) {
+                                let was = l.since.is_some();
+                                l.stop();
+                                l.from = l.length() * ((x - e.r.0) / (e.r.2 - 72.0)).clamp(0.0, 1.0) as f64;
+                                start = was;
+                            },
+                            panel::Tag::Apply => apply = Some((module.clone(), button.clone(), files.clone(), values.clone())),
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                    if let Some(i) = *grab {
+                        let graph = button.window[i].hz > 0.0;
+                        let under = layout.elems.iter().find(|e| if graph { e.tag == panel::Tag::Graph } else { e.tag == panel::Tag::Control(i) });
+                        if let Some(e) = under { values[i] = panel::drag(e, &button.window[i], x, y); changed = true; }
+                    }
+                    if msg == WM_LBUTTONUP { changed |= grab.take().is_some(); }
+                    // играющий звук догоняет ползунки: сразу после отпускания и не чаще двух раз в секунду при перетаскивании
+                    if let Some(l) = listen {
+                        let due = msg != WM_MOUSEMOVE || l.restarted.is_none_or(|r| r.elapsed() > Duration::from_millis(500));
+                        if start || (l.since.is_some() && changed && due) {
+                            let chain = modules::preview_filter(module, button, values).unwrap_or_default();
+                            if start || chain != l.chain { l.play(&file, chain); }
+                        }
+                    }
+                }
+            }
+            if msg == WM_LBUTTONDOWN { SetCapture(hwnd); }
+            if msg == WM_LBUTTONUP { ReleaseCapture(); }
+            if let Some((module, button, files, values)) = apply {
+                DestroyWindow(hwnd);
+                run_module(module, button, files, values);
+            } else if matches!(tag, panel::Tag::Control(_) | panel::Tag::Graph | panel::Tag::Play | panel::Tag::Seek) || (changed && tag == panel::Tag::None) {
+                panel_draw(hwnd);
+            } else if tag != panel::Tag::None {
+                ReleaseCapture();
+                panel_click(hwnd, tag);
+            }
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
 unsafe fn tray_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 2, wide(t("Настройки")).as_ptr());
+    AppendMenuW(menu, MF_STRING, 4, wide(t("Модули")).as_ptr());
     let auto = reg(&["query", RUN, "/v", "AltRing"]);
     AppendMenuW(menu, if auto { MF_CHECKED } else { MF_UNCHECKED }, 3, wide(t("Запускать вместе с Windows")).as_ptr());
     AppendMenuW(menu, MF_STRING, 1, wide(t("Выход")).as_ptr());
@@ -1456,6 +1781,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     match choice {
         1 => { Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd)); PostQuitMessage(0); }
         2 => open_settings(),
+        4 => open_panel(Panel::Manager(None)),
         3 if auto => { reg(&["delete", RUN, "/v", "AltRing", "/f"]); }
         3 => { let exe = format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()); reg(&["add", RUN, "/v", "AltRing", "/d", &exe, "/f"]); }
         _ => {}
@@ -1501,7 +1827,7 @@ pub fn run() {
             0, 0, 480, 480, null_mut(), null_mut(), wc.hInstance, null());
         let target: IDropTarget = Target(hwnd).into();
         let _ = RegisterDragDrop(ComWnd(hwnd as _), &target);
-        for (name, handler) in [("AltRingToast", toast_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), ("AltRingPin", pin_proc), ("AltRingPick", pick_proc), ("AltRingEdit", edit_proc), ("AltRingTask", task_proc), ("AltRingSettings", settings_proc), ("AltRingFocus", plain_proc)] {
+        for (name, handler) in [("AltRingToast", toast_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), ("AltRingPin", pin_proc), ("AltRingPick", pick_proc), ("AltRingEdit", edit_proc), ("AltRingTask", task_proc), ("AltRingSettings", settings_proc), ("AltRingPanel", panel_proc), ("AltRingFocus", plain_proc)] {
             let name = wide(name);
             let mut extra: WNDCLASSW = zeroed();
             extra.lpfnWndProc = Some(handler);

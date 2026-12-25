@@ -1,9 +1,10 @@
 [package]
 name = "AltRing"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 
 [dependencies]
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "gif", "tiff", "webp"] }
 rxing = { version = "0.7", default-features = false }
 tiny-skia = "0.11"

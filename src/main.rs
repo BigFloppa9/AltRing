@@ -9,6 +9,8 @@ mod editor;
 mod icons;
 mod items;
 mod media;
+mod modules;
+mod panel;
 mod pdfshrink;
 mod pdfsign;
 mod photo;
