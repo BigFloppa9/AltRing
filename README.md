@@ -3,7 +3,7 @@
 <p align="center"><b>Кольцо действий над файлами для Windows.</b><br>
 Перетаскивание файла с клавишей Alt открывает кольцо с доступными действиями.</p>
 
-<p align="center"><b>русский</b> · <a href="README.en.md">English</a></p>
+<p align="center"><b>Русский</b> · <a href="README.en.md">English</a></p>
 
 <p align="center">
   <img src="docs/assets/hero-ru.png" width="100%" alt="Кольца AltRing для фото, видео и быстрое кольцо"><br>
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b><a href="../../releases">Скачать AltRing.exe</a></b> · Windows 10/11, около 38 МБ
+  <b><a href="https://github.com/BigFloppa9/AltRing/releases/latest/download/AltRing.exe">Скачать AltRing.exe</a></b> · Windows 10/11, около 38 МБ
 </p>
 
 ## Как пользоваться
@@ -49,7 +49,18 @@
   <tr align="center"><td>Аудио</td><td>Папка</td><td>Win + Alt</td></tr>
 </table>
 
-Языки интерфейса: русский, English, Español, Deutsch, Français.
+Языки интерфейса: Русский, English, Español, Deutsch, Français, Italiano.
+
+## Свои модули
+
+В AltRing можно добавлять свои кнопки и окна. Модуль это один файл `.lua`.
+
+- Свои кнопки для фото, видео, аудио и других файлов, окна с ползунками и переключателями, обработка через ffmpeg.
+- Встроенные кнопки можно скрывать, переименовывать и переставлять, цвет выделения менять.
+- Установка: перетащить `.lua` в кольцо либо трей → «Модули» → из файла или по ссылке. Модуль с тем же именем заменяется.
+- Модуль работает в песочнице: без сети, запуска программ и доступа к посторонним файлам.
+
+Пример с графиком, спектром и прослушиванием: [эквалайзер](examples/modules/equalizer.lua). Начать свой можно с [шаблона](examples/modules/template.lua), всё API описано в [docs/MODULES.md](docs/MODULES.md).
 
 ## Сравнение с ImageMagick
 
@@ -107,6 +118,9 @@ flowchart TB
     icons["icons.rs<br/>значки"]
     desktop["desktop.rs<br/>рабочий стол"]
     update["update.rs<br/>обновления"]
+    settings["settings.rs<br/>настройки"]
+    modules["modules.rs<br/>модули Lua"]
+    panel["panel.rs<br/>окна модулей"]
     winrt["winrt.rs<br/>распознавание текста"]
   end
   subgraph work["Обработка файлов"]
@@ -131,6 +145,9 @@ flowchart TB
   editor --> items & media & pdfsign & privacy
   desktop --> win
   update --> media
+  win --> settings & modules & panel
+  modules --> media & photo & items
+  panel --> modules & editor
   winrt --> privacy
   media <--> bg
   media --> photo & pdfshrink & pdfsign & privacy & winrt & items & editor
@@ -144,7 +161,7 @@ flowchart TB
   classDef proc fill:#2ea0431f,stroke:#2ea043,color:#2ea043
   classDef out fill:#8b949e1f,stroke:#8b949e,color:#8b949e,stroke-dasharray:4 3
   class main,cli entry
-  class win,draw,editor,items,icons,desktop,update,winrt gui
+  class win,draw,editor,items,icons,desktop,update,winrt,settings,modules,panel gui
   class media,photo,bg,pdfshrink,pdfsign,privacy proc
   class ffmpeg,curl,ocr out
 ```

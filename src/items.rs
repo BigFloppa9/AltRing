@@ -3,199 +3,199 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub static LANG: AtomicUsize = AtomicUsize::new(0);
 
 /// ru|en|es|de|fr
-const WORDS: &str = "Описания нет|No description|Sin descripción|Keine Beschreibung|Aucune description
-Заменить модуль|Replace module|Reemplazar módulo|Modul ersetzen|Remplacer le module
-Модуль установлен|Module installed|Módulo instalado|Modul installiert|Module installé
-Модули|Modules|Módulos|Module|Modules
-Модулей пока нет|No modules yet|Aún no hay módulos|Noch keine Module|Aucun module
-доступ|access|acceso|Zugriff|accès
-Из файла|From file|Desde archivo|Aus Datei|Depuis un fichier
-По ссылке|From link|Desde enlace|Per Link|Par lien
-Шаблон|Template|Plantilla|Vorlage|Modèle
-Ссылка берётся из буфера обмена|The link is taken from the clipboard|El enlace se toma del portapapeles|Der Link kommt aus der Zwischenablage|Le lien vient du presse-papiers
-Применить|Apply|Aplicar|Anwenden|Appliquer
-Модуль не установлен|Module not installed|Módulo no instalado|Modul nicht installiert|Module non installé
-Установить модуль|Install module|Instalar módulo|Modul installieren|Installer le module
-Удалить модуль|Delete module|Eliminar módulo|Modul löschen|Supprimer le module
-Автор|Author|Autor|Autor|Auteur
-Кнопки|Buttons|Botones|Knöpfe|Boutons
-В буфере нет ссылки на .lua|No .lua link in the clipboard|No hay enlace .lua en el portapapeles|Kein .lua-Link in der Zwischenablage|Aucun lien .lua dans le presse-papiers
-Модулю это запрещено|Not allowed for a module|No permitido para un módulo|Für Module nicht erlaubt|Interdit à un module
-Участвовать в бета-версиях|Join beta versions|Participar en versiones beta|An Beta-Versionen teilnehmen|Participer aux versions bêta
-Брать самый свежий выпуск, включая пре-релизы|Get the newest build, pre-releases included|Usar la versión más reciente, incluidas las previas|Neueste Version, auch Vorabversionen|La version la plus récente, préversions incluses
-Проверка…|Checking…|Comprobando…|Prüfung…|Vérification…
-Выпусков на сайте нет|No releases on the site|No hay versiones en el sitio|Keine Versionen auf der Seite|Aucune version sur le site
-Доступно обновление|Update available|Actualización disponible|Update verfügbar|Mise à jour disponible
-Новой версии нет|No newer version|No hay versión nueva|Keine neuere Version|Pas de nouvelle version
-пре-релиз|pre-release|versión previa|Vorabversion|préversion
-релиз|release|estable|Release|version stable
-коммит|commit|commit|Commit|commit
-Обновить|Update|Actualizar|Aktualisieren|Mettre à jour
-Установить заново|Reinstall|Reinstalar|Neu installieren|Réinstaller
-Установлено|Installed|Instalado|Installiert|Installé
-Сохранить копию|Save a copy|Guardar copia|Kopie speichern|Enregistrer une copie
-Копировать в буфер|Copy to clipboard|Copiar al portapapeles|In Zwischenablage|Copier
-заменить исходный|replace the original|reemplazar el original|Original ersetzen|remplacer l’original
-В буфере обмена|In the clipboard|En el portapapeles|In der Zwischenablage|Dans le presse-papiers
-Буфер обмена занят|Clipboard is busy|Portapapeles ocupado|Zwischenablage belegt|Presse-papiers occupé
-Прежний файл оставлен|The old file was kept|Se conservó el archivo anterior|Alte Datei behalten|Ancien fichier conservé
-Сохранение|Saving|Guardado|Speichern|Enregistrement
-Заменять оригинал вместо копии|Replace the original instead of a copy|Reemplazar el original en vez de copiar|Original ersetzen statt Kopie|Remplacer l’original au lieu de copier
-Прежний файл попадает в корзину|The old file goes to the Recycle Bin|El archivo anterior va a la papelera|Die alte Datei kommt in den Papierkorb|L’ancien fichier va à la corbeille
-Обновления|Updates|Actualizaciones|Updates|Mises à jour
-Проверить сейчас|Check now|Comprobar ahora|Jetzt prüfen|Vérifier
-Формат|Format|Formato|Format|Format
-Сжать|Shrink|Reducir|Kleiner|Réduire
-Ещё|More|Más|Mehr|Plus
-Без звука|Mute|Sin sonido|Stumm|Muet
-Дубль|Copy|Duplicar|Duplikat|Doubler
-Путь|Path|Ruta|Pfad|Chemin
-Имя|Name|Nombre|Name|Nom
-Копия в…|Copy to…|Copiar a…|Kopie nach…|Copier vers…
-Перенести|Move|Mover|Verschieben|Déplacer
-В PDF|To PDF|A PDF|Als PDF|En PDF
-Настройки|Settings|Ajustes|Einstellungen|Réglages
-Тема|Theme|Tema|Design|Thème
-Цвет|Accent|Color|Farbe|Couleur
-Язык|Language|Idioma|Sprache|Langue
-Системная|System|Sistema|System|Système
-Системный|System|Sistema|System|Système
-Тёмная|Dark|Oscuro|Dunkel|Sombre
-Светлая|Light|Claro|Hell|Clair
-Оранжевый|Orange|Naranja|Orange|Orange
-Синий|Blue|Azul|Blau|Bleu
-Зелёный|Green|Verde|Grün|Vert
-Розовый|Pink|Rosa|Pink|Rose
-Запускать вместе с Windows|Start with Windows|Iniciar con Windows|Mit Windows starten|Lancer avec Windows
-Выход|Exit|Salir|Beenden|Quitter
-Размер|Resize|Tamaño|Größe|Taille
-Повернуть|Rotate|Girar|Drehen|Pivoter
-Скорость|Speed|Velocidad|Tempo|Vitesse
-Кадры|Frames|Fotogramas|Bilder|Images
-Склеить|Join|Unir|Verbinden|Joindre
-Пипетка|Picker|Cuentagotas|Pipette|Pipette
-Снимок|Snip|Captura|Foto|Capture
-Буфер|Clipboard|Portapapeles|Ablage|Copiés
-Не спать|Awake|Despierto|Wach|Éveil
-Блок|Lock|Bloquear|Sperren|Verrou
-Эмодзи|Emoji|Emoji|Emoji|Émoji
-Файл|File|Archivo|Datei|Fichier
-Разрезать|Cut up|Trocear|Zerteilen|Découper
-Объединить|Merge|Unir PDF|Zusammen|Fusionner
-Разделить|Split|Dividir|Teilen|Diviser
-Коллаж|Collage|Collage|Collage|Collage
-Все окна|Windows|Ventanas|Fenster|Fenêtres
-Музыка|Music|Música|Musik|Musique
-Утилиты|Tools|Útiles|Werkzeuge|Outils
-Терминал|Terminal|Terminal|Terminal|Terminal
-Поверх|Float|Flotar|Anheften|Épingler
-Без меток|No metadata|Sin metadatos|Ohne Metadaten|Sans métadonnées
-Разобрать|Sort|Ordenar|Sortieren|Trier
-Отменить|Undo|Deshacer|Zurück|Annuler
-Готово|Done|Listo|Fertig|Terminé
-Ошибка|Error|Error|Fehler|Erreur
-Кадр|Crop|Recortar|Zuschnitt|Rogner
-Рядом|Side by side|Lado a lado|Nebeneinander|Côte à côte
-Столбцом|Stacked|En columna|Untereinander|En colonne
-Сеткой|Grid|Cuadrícula|Raster|Grille
-Вправо|Right|Derecha|Rechts|Droite
-Влево|Left|Izquierda|Links|Gauche
-Обработка|Processing|Procesando|Läuft|En cours
-Пред.|Prev|Ant.|Zurück|Préc.
-Пауза|Play|Pausa|Pause|Pause
-След.|Next|Sig.|Weiter|Suiv.
-Материал|Material|Material|Material|Matière
-Стекло|Glass|Vidrio|Glas|Verre
-Плотный|Solid|Sólido|Fest|Plein
-Фильтр|Filter|Filtro|Filter|Filtre
-Ч/Б|B&W|B/N|S/W|N&B
-Тёплый|Warm|Cálido|Warm|Chaud
-Холодный|Cool|Frío|Kalt|Froid
-Сепия|Sepia|Sepia|Sepia|Sépia
-Негатив|Negative|Negativo|Negativ|Négatif
-Контраст|Contrast|Contraste|Kontrast|Contraste
-Ярче|Brighter|Más brillo|Heller|Plus clair
-Полночь|Midnight|Medianoche|Mitternacht|Minuit
-Графит|Graphite|Grafito|Graphit|Graphite
-Фиолетовый|Purple|Morado|Lila|Violet
-Бирюзовый|Teal|Turquesa|Türkis|Turquoise
-Красный|Red|Rojo|Rot|Rouge
-Скопировано|Copied|Copiado|Kopiert|Copié
-Оникс|Onyx|Ónix|Onyx|Onyx
-Обрезать|Trim|Recortar|Kürzen|Couper
-Звук|Sound|Sonido|Ton|Son
-Выровнять|Normalize|Normalizar|Angleichen|Normaliser
-Сохранить|Save|Guardar|Speichern|Enregistrer
-Отмена|Cancel|Cancelar|Abbrechen|Annuler
-Играть|Play|Reproducir|Abspielen|Lire
-Стоп|Stop|Parar|Stopp|Arrêter
-Точно|Exact|Exacto|Genau|Précis
-Свободно|Free|Libre|Frei|Libre
-Начало|Start|Inicio|Anfang|Début
-Конец|End|Final|Ende|Fin
-Длина|Length|Duración|Länge|Durée
-Загрузка|Loading|Cargando|Lädt|Chargement
-Нет ffplay|No ffplay|Sin ffplay|Kein ffplay|Pas de ffplay
-Громкость|Volume|Volumen|Lautstärke|Volume
-дБ|dB|dB|dB|dB
-Свой…|Custom…|Otro…|Eigene…|Autre…
-Лёгкий|Light|Ligero|Leicht|Léger
-По типу|By type|Por tipo|Nach Typ|Par type
-По дате|By date|Por fecha|Nach Datum|Par date
-По расширению|By extension|Por extensión|Nach Endung|Par extension
-Фокус|Focus|Foco|Fokus|Focus
-По правилам|By rules|Por reglas|Nach Regeln|Par règles
-Плеер|Player|Reproductor|Player|Lecteur
-Оригинал|Original|Original|Original|Original
-Рисовать|Draw|Dibujar|Zeichnen|Dessiner
-Перо|Pen|Lápiz|Stift|Stylo
-Стрелка|Arrow|Flecha|Pfeil|Flèche
-Маркер|Marker|Marcador|Marker|Surligneur
-Шаг назад|Undo|Deshacer|Zurück|Annuler
-Страницы|Pages|Páginas|Seiten|Pages
-Наоборот|Reverse|Invertir|Umkehren|Inverser
-Нечётные|Odd|Impares|Ungerade|Impaires
-Чётные|Even|Pares|Gerade|Paires
-Подпись|Sign|Firmar|Signieren|Signer
-Убрать фон|Remove background|Quitar fondo|Hintergrund entfernen|Supprimer le fond
-Линия|Line|Línea|Linie|Ligne
-Стр.|Page|Pág.|Seite|Page
-Рамка|Frame|Marco|Rahmen|Cadre
-Стиль|Style|Estilo|Stil|Style
-Классика|Classic|Clásico|Klassisch|Classique
-Орбита|Orbit|Órbita|Orbit|Orbite
-Жидкое|Liquid|Líquido|Flüssig|Liquide
-Моно|Mono|Mono|Mono|Mono
-все|all|todas|alle|toutes
-Все|All|Todas|Alle|Toutes
-Проверить обновления|Check for updates|Buscar actualizaciones|Nach Updates suchen|Rechercher des mises à jour
-Проверять обновления автоматически|Check for updates automatically|Buscar actualizaciones automáticamente|Automatisch nach Updates suchen|Rechercher automatiquement les mises à jour
-Установлена последняя версия|You have the latest version|Tiene la última versión|Sie haben die neueste Version|Vous avez la dernière version
-Нет соединения с сайтом|Can't reach the site|Sin conexión con el sitio|Keine Verbindung zur Seite|Site injoignable
-Проверьте подключение к интернету|Check your internet connection|Compruebe su conexión a internet|Prüfen Sie die Internetverbindung|Vérifiez votre connexion internet
-Обновление|Update|Actualización|Update|Mise à jour
-Установить сейчас?|Install now?|¿Instalar ahora?|Jetzt installieren?|Installer maintenant ?
-Да|Yes|Sí|Ja|Oui
-Нет|No|No|Nein|Non
-Напомнить позже|Remind me later|Recordar más tarde|Später erinnern|Rappeler plus tard
-Не напоминать|Don't remind me|No recordar|Nicht erinnern|Ne plus rappeler
-Загрузка обновления|Downloading update|Descargando actualización|Update wird geladen|Téléchargement de la mise à jour
-Не удалось скачать|Download failed|Error de descarga|Download fehlgeschlagen|Échec du téléchargement
-Не удалось|Failed|Error|Fehlgeschlagen|Échec
-Фиолет|Violet|Violeta|Violett|Violet
-Закат|Sunset|Atardecer|Sonnenuntergang|Couchant
-Океан|Ocean|Océano|Ozean|Océan
-Мята|Mint|Menta|Minze|Menthe
-Прямоугольник|Rectangle|Rectángulo|Rechteck|Rectangle
-Круг|Circle|Círculo|Kreis|Cercle
-Текст|Text|Texto|Text|Texte
-Скрыть|Hide|Ocultar|Verbergen|Masquer
-Заливка|Fill|Relleno|Füllung|Remplir
-осталось|left|restante|übrig|restant
-Поиск текста|Finding text|Buscando texto|Suche Text|Recherche du texte
-Текст не найден: рамкой|No text found: use a box|Sin texto: use un cuadro|Kein Text: Rahmen ziehen|Pas de texte : cadre
-Клик и Enter|Click, then Enter|Clic y Enter|Klick, dann Enter|Clic puis Entrée
-Слова: клик или протяжка|Words: click or drag|Palabras: clic o arrastre|Wörter: Klick oder ziehen|Mots : clic ou glisser";
+const WORDS: &str = "Описания нет|No description|Sin descripción|Keine Beschreibung|Aucune description|Nessuna descrizione
+Заменить модуль|Replace module|Reemplazar módulo|Modul ersetzen|Remplacer le module|Sostituisci modulo
+Модуль установлен|Module installed|Módulo instalado|Modul installiert|Module installé|Modulo installato
+Модули|Modules|Módulos|Module|Modules|Moduli
+Модулей пока нет|No modules yet|Aún no hay módulos|Noch keine Module|Aucun module|Ancora nessun modulo
+доступ|access|acceso|Zugriff|accès|accesso
+Из файла|From file|Desde archivo|Aus Datei|Depuis un fichier|Da file
+По ссылке|From link|Desde enlace|Per Link|Par lien|Da link
+Шаблон|Template|Plantilla|Vorlage|Modèle|Modello
+Ссылка берётся из буфера обмена|The link is taken from the clipboard|El enlace se toma del portapapeles|Der Link kommt aus der Zwischenablage|Le lien vient du presse-papiers|Il link viene preso dagli appunti
+Применить|Apply|Aplicar|Anwenden|Appliquer|Applica
+Модуль не установлен|Module not installed|Módulo no instalado|Modul nicht installiert|Module non installé|Modulo non installato
+Установить модуль|Install module|Instalar módulo|Modul installieren|Installer le module|Installa modulo
+Удалить модуль|Delete module|Eliminar módulo|Modul löschen|Supprimer le module|Elimina modulo
+Автор|Author|Autor|Autor|Auteur|Autore
+Кнопки|Buttons|Botones|Knöpfe|Boutons|Pulsanti
+В буфере нет ссылки на .lua|No .lua link in the clipboard|No hay enlace .lua en el portapapeles|Kein .lua-Link in der Zwischenablage|Aucun lien .lua dans le presse-papiers|Nessun link .lua negli appunti
+Модулю это запрещено|Not allowed for a module|No permitido para un módulo|Für Module nicht erlaubt|Interdit à un module|Non consentito a un modulo
+Участвовать в бета-версиях|Join beta versions|Participar en versiones beta|An Beta-Versionen teilnehmen|Participer aux versions bêta|Partecipa alle versioni beta
+Брать самый свежий выпуск, включая пре-релизы|Get the newest build, pre-releases included|Usar la versión más reciente, incluidas las previas|Neueste Version, auch Vorabversionen|La version la plus récente, préversions incluses|La versione più recente, anche in anteprima
+Проверка…|Checking…|Comprobando…|Prüfung…|Vérification…|Controllo…
+Выпусков на сайте нет|No releases on the site|No hay versiones en el sitio|Keine Versionen auf der Seite|Aucune version sur le site|Nessuna versione sul sito
+Доступно обновление|Update available|Actualización disponible|Update verfügbar|Mise à jour disponible|Aggiornamento disponibile
+Новой версии нет|No newer version|No hay versión nueva|Keine neuere Version|Pas de nouvelle version|Nessuna nuova versione
+пре-релиз|pre-release|versión previa|Vorabversion|préversion|pre-release
+релиз|release|estable|Release|version stable|release
+коммит|commit|commit|Commit|commit|commit
+Обновить|Update|Actualizar|Aktualisieren|Mettre à jour|Aggiorna
+Установить заново|Reinstall|Reinstalar|Neu installieren|Réinstaller|Reinstalla
+Установлено|Installed|Instalado|Installiert|Installé|Installata
+Сохранить копию|Save a copy|Guardar copia|Kopie speichern|Enregistrer une copie|Salva una copia
+Копировать в буфер|Copy to clipboard|Copiar al portapapeles|In Zwischenablage|Copier|Copia negli appunti
+заменить исходный|replace the original|reemplazar el original|Original ersetzen|remplacer l’original|sostituisci l’originale
+В буфере обмена|In the clipboard|En el portapapeles|In der Zwischenablage|Dans le presse-papiers|Negli appunti
+Буфер обмена занят|Clipboard is busy|Portapapeles ocupado|Zwischenablage belegt|Presse-papiers occupé|Appunti occupati
+Прежний файл оставлен|The old file was kept|Se conservó el archivo anterior|Alte Datei behalten|Ancien fichier conservé|Il vecchio file è stato tenuto
+Сохранение|Saving|Guardado|Speichern|Enregistrement|Salvataggio
+Заменять оригинал вместо копии|Replace the original instead of a copy|Reemplazar el original en vez de copiar|Original ersetzen statt Kopie|Remplacer l’original au lieu de copier|Sostituisci l’originale invece di copiare
+Прежний файл попадает в корзину|The old file goes to the Recycle Bin|El archivo anterior va a la papelera|Die alte Datei kommt in den Papierkorb|L’ancien fichier va à la corbeille|Il vecchio file va nel Cestino
+Обновления|Updates|Actualizaciones|Updates|Mises à jour|Aggiornamenti
+Проверить сейчас|Check now|Comprobar ahora|Jetzt prüfen|Vérifier|Controlla ora
+Формат|Format|Formato|Format|Format|Formato
+Сжать|Shrink|Reducir|Kleiner|Réduire|Comprimi
+Ещё|More|Más|Mehr|Plus|Altro
+Без звука|Mute|Sin sonido|Stumm|Muet|Muto
+Дубль|Copy|Duplicar|Duplikat|Doubler|Duplica
+Путь|Path|Ruta|Pfad|Chemin|Percorso
+Имя|Name|Nombre|Name|Nom|Nome
+Копия в…|Copy to…|Copiar a…|Kopie nach…|Copier vers…|Copia in…
+Перенести|Move|Mover|Verschieben|Déplacer|Sposta
+В PDF|To PDF|A PDF|Als PDF|En PDF|In PDF
+Настройки|Settings|Ajustes|Einstellungen|Réglages|Impostazioni
+Тема|Theme|Tema|Design|Thème|Tema
+Цвет|Accent|Color|Farbe|Couleur|Colore
+Язык|Language|Idioma|Sprache|Langue|Lingua
+Системная|System|Sistema|System|Système|Di sistema
+Системный|System|Sistema|System|Système|Di sistema
+Тёмная|Dark|Oscuro|Dunkel|Sombre|Scuro
+Светлая|Light|Claro|Hell|Clair|Chiaro
+Оранжевый|Orange|Naranja|Orange|Orange|Arancione
+Синий|Blue|Azul|Blau|Bleu|Blu
+Зелёный|Green|Verde|Grün|Vert|Verde
+Розовый|Pink|Rosa|Pink|Rose|Rosa
+Запускать вместе с Windows|Start with Windows|Iniciar con Windows|Mit Windows starten|Lancer avec Windows|Avvia con Windows
+Выход|Exit|Salir|Beenden|Quitter|Esci
+Размер|Resize|Tamaño|Größe|Taille|Dimensioni
+Повернуть|Rotate|Girar|Drehen|Pivoter|Ruota
+Скорость|Speed|Velocidad|Tempo|Vitesse|Velocità
+Кадры|Frames|Fotogramas|Bilder|Images|Fotogrammi
+Склеить|Join|Unir|Verbinden|Joindre|Unisci
+Пипетка|Picker|Cuentagotas|Pipette|Pipette|Contagocce
+Снимок|Snip|Captura|Foto|Capture|Cattura
+Буфер|Clipboard|Portapapeles|Ablage|Copiés|Appunti
+Не спать|Awake|Despierto|Wach|Éveil|Resta attivo
+Блок|Lock|Bloquear|Sperren|Verrou|Blocca
+Эмодзи|Emoji|Emoji|Emoji|Émoji|Emoji
+Файл|File|Archivo|Datei|Fichier|File
+Разрезать|Cut up|Trocear|Zerteilen|Découper|Dividi
+Объединить|Merge|Unir PDF|Zusammen|Fusionner|Unisci
+Разделить|Split|Dividir|Teilen|Diviser|Separa
+Коллаж|Collage|Collage|Collage|Collage|Collage
+Все окна|Windows|Ventanas|Fenster|Fenêtres|Finestre
+Музыка|Music|Música|Musik|Musique|Musica
+Утилиты|Tools|Útiles|Werkzeuge|Outils|Strumenti
+Терминал|Terminal|Terminal|Terminal|Terminal|Terminale
+Поверх|Float|Flotar|Anheften|Épingler|In primo piano
+Без меток|No metadata|Sin metadatos|Ohne Metadaten|Sans métadonnées|Senza metadati
+Разобрать|Sort|Ordenar|Sortieren|Trier|Riordina
+Отменить|Undo|Deshacer|Zurück|Annuler|Annulla
+Готово|Done|Listo|Fertig|Terminé|Fatto
+Ошибка|Error|Error|Fehler|Erreur|Errore
+Кадр|Crop|Recortar|Zuschnitt|Rogner|Ritaglia
+Рядом|Side by side|Lado a lado|Nebeneinander|Côte à côte|Affiancate
+Столбцом|Stacked|En columna|Untereinander|En colonne|In colonna
+Сеткой|Grid|Cuadrícula|Raster|Grille|A griglia
+Вправо|Right|Derecha|Rechts|Droite|A destra
+Влево|Left|Izquierda|Links|Gauche|A sinistra
+Обработка|Processing|Procesando|Läuft|En cours|Elaborazione
+Пред.|Prev|Ant.|Zurück|Préc.|Prec.
+Пауза|Play|Pausa|Pause|Pause|Play
+След.|Next|Sig.|Weiter|Suiv.|Succ.
+Материал|Material|Material|Material|Matière|Materiale
+Стекло|Glass|Vidrio|Glas|Verre|Vetro
+Плотный|Solid|Sólido|Fest|Plein|Pieno
+Фильтр|Filter|Filtro|Filter|Filtre|Filtro
+Ч/Б|B&W|B/N|S/W|N&B|B/N
+Тёплый|Warm|Cálido|Warm|Chaud|Caldo
+Холодный|Cool|Frío|Kalt|Froid|Freddo
+Сепия|Sepia|Sepia|Sepia|Sépia|Seppia
+Негатив|Negative|Negativo|Negativ|Négatif|Negativo
+Контраст|Contrast|Contraste|Kontrast|Contraste|Contrasto
+Ярче|Brighter|Más brillo|Heller|Plus clair|Più luce
+Полночь|Midnight|Medianoche|Mitternacht|Minuit|Mezzanotte
+Графит|Graphite|Grafito|Graphit|Graphite|Grafite
+Фиолетовый|Purple|Morado|Lila|Violet|Viola
+Бирюзовый|Teal|Turquesa|Türkis|Turquoise|Turchese
+Красный|Red|Rojo|Rot|Rouge|Rosso
+Скопировано|Copied|Copiado|Kopiert|Copié|Copiato
+Оникс|Onyx|Ónix|Onyx|Onyx|Onice
+Обрезать|Trim|Recortar|Kürzen|Couper|Taglia
+Звук|Sound|Sonido|Ton|Son|Audio
+Выровнять|Normalize|Normalizar|Angleichen|Normaliser|Normalizza
+Сохранить|Save|Guardar|Speichern|Enregistrer|Salva
+Отмена|Cancel|Cancelar|Abbrechen|Annuler|Annulla
+Играть|Play|Reproducir|Abspielen|Lire|Riproduci
+Стоп|Stop|Parar|Stopp|Arrêter|Stop
+Точно|Exact|Exacto|Genau|Précis|Preciso
+Свободно|Free|Libre|Frei|Libre|Libero
+Начало|Start|Inicio|Anfang|Début|Inizio
+Конец|End|Final|Ende|Fin|Fine
+Длина|Length|Duración|Länge|Durée|Durata
+Загрузка|Loading|Cargando|Lädt|Chargement|Caricamento
+Нет ffplay|No ffplay|Sin ffplay|Kein ffplay|Pas de ffplay|ffplay mancante
+Громкость|Volume|Volumen|Lautstärke|Volume|Volume
+дБ|dB|dB|dB|dB|dB
+Свой…|Custom…|Otro…|Eigene…|Autre…|Scegli…
+Лёгкий|Light|Ligero|Leicht|Léger|Leggero
+По типу|By type|Por tipo|Nach Typ|Par type|Per tipo
+По дате|By date|Por fecha|Nach Datum|Par date|Per data
+По расширению|By extension|Por extensión|Nach Endung|Par extension|Per estensione
+Фокус|Focus|Foco|Fokus|Focus|Concentrazione
+По правилам|By rules|Por reglas|Nach Regeln|Par règles|Per regole
+Плеер|Player|Reproductor|Player|Lecteur|Lettore
+Оригинал|Original|Original|Original|Original|Originale
+Рисовать|Draw|Dibujar|Zeichnen|Dessiner|Disegna
+Перо|Pen|Lápiz|Stift|Stylo|Penna
+Стрелка|Arrow|Flecha|Pfeil|Flèche|Freccia
+Маркер|Marker|Marcador|Marker|Surligneur|Evidenziatore
+Шаг назад|Undo|Deshacer|Zurück|Annuler|Passo indietro
+Страницы|Pages|Páginas|Seiten|Pages|Pagine
+Наоборот|Reverse|Invertir|Umkehren|Inverser|Inverti
+Нечётные|Odd|Impares|Ungerade|Impaires|Dispari
+Чётные|Even|Pares|Gerade|Paires|Pari
+Подпись|Sign|Firmar|Signieren|Signer|Firma
+Убрать фон|Remove background|Quitar fondo|Hintergrund entfernen|Supprimer le fond|Togli sfondo
+Линия|Line|Línea|Linie|Ligne|Linea
+Стр.|Page|Pág.|Seite|Page|Pag.
+Рамка|Frame|Marco|Rahmen|Cadre|Cornice
+Стиль|Style|Estilo|Stil|Style|Stile
+Классика|Classic|Clásico|Klassisch|Classique|Classico
+Орбита|Orbit|Órbita|Orbit|Orbite|Orbita
+Жидкое|Liquid|Líquido|Flüssig|Liquide|Liquido
+Моно|Mono|Mono|Mono|Mono|Mono
+все|all|todas|alle|toutes|tutte
+Все|All|Todas|Alle|Toutes|Tutte
+Проверить обновления|Check for updates|Buscar actualizaciones|Nach Updates suchen|Rechercher des mises à jour|Cerca aggiornamenti
+Проверять обновления автоматически|Check for updates automatically|Buscar actualizaciones automáticamente|Automatisch nach Updates suchen|Rechercher automatiquement les mises à jour|Controlla gli aggiornamenti in automatico
+Установлена последняя версия|You have the latest version|Tiene la última versión|Sie haben die neueste Version|Vous avez la dernière version|Hai l’ultima versione
+Нет соединения с сайтом|Can't reach the site|Sin conexión con el sitio|Keine Verbindung zur Seite|Site injoignable|Sito non raggiungibile
+Проверьте подключение к интернету|Check your internet connection|Compruebe su conexión a internet|Prüfen Sie die Internetverbindung|Vérifiez votre connexion internet|Controlla la connessione a Internet
+Обновление|Update|Actualización|Update|Mise à jour|Aggiornamento
+Установить сейчас?|Install now?|¿Instalar ahora?|Jetzt installieren?|Installer maintenant ?|Installare ora?
+Да|Yes|Sí|Ja|Oui|Sì
+Нет|No|No|Nein|Non|No
+Напомнить позже|Remind me later|Recordar más tarde|Später erinnern|Rappeler plus tard|Più tardi
+Не напоминать|Don't remind me|No recordar|Nicht erinnern|Ne plus rappeler|Non ricordare
+Загрузка обновления|Downloading update|Descargando actualización|Update wird geladen|Téléchargement de la mise à jour|Scarico l’aggiornamento
+Не удалось скачать|Download failed|Error de descarga|Download fehlgeschlagen|Échec du téléchargement|Download non riuscito
+Не удалось|Failed|Error|Fehlgeschlagen|Échec|Non riuscito
+Фиолет|Violet|Violeta|Violett|Violet|Viola
+Закат|Sunset|Atardecer|Sonnenuntergang|Couchant|Tramonto
+Океан|Ocean|Océano|Ozean|Océan|Oceano
+Мята|Mint|Menta|Minze|Menthe|Menta
+Прямоугольник|Rectangle|Rectángulo|Rechteck|Rectangle|Rettangolo
+Круг|Circle|Círculo|Kreis|Cercle|Cerchio
+Текст|Text|Texto|Text|Texte|Testo
+Скрыть|Hide|Ocultar|Verbergen|Masquer|Nascondi
+Заливка|Fill|Relleno|Füllung|Remplir|Riempi
+осталось|left|restante|übrig|restant|rimanenti
+Поиск текста|Finding text|Buscando texto|Suche Text|Recherche du texte|Cerco il testo
+Текст не найден: рамкой|No text found: use a box|Sin texto: use un cuadro|Kein Text: Rahmen ziehen|Pas de texte : cadre|Testo non trovato: usa un riquadro
+Клик и Enter|Click, then Enter|Clic y Enter|Klick, dann Enter|Clic puis Entrée|Clic e Invio
+Слова: клик или протяжка|Words: click or drag|Palabras: clic o arrastre|Wörter: Klick oder ziehen|Mots : clic ou glisser|Parole: clic o trascina";
 
 pub fn t(key: &str) -> &str {
     WORDS.lines().find(|l| l.split('|').next() == Some(key)).and_then(|l| l.split('|').nth(LANG.load(Relaxed))).unwrap_or(key)
@@ -272,6 +272,6 @@ mod tests {
     fn menus() {
         assert_eq!(super::ring(0, &[], "", false, 1).len(), 9);
         assert!(super::ring(1, &[], "", false, 1).iter().all(|i| i.label != "Сжать"));
-        assert!(super::WORDS.lines().all(|l| l.split('|').count() == 5));
+        assert!(super::WORDS.lines().all(|l| l.split('|').count() == 6));
     }
 }

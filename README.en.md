@@ -3,7 +3,7 @@
 <p align="center"><b>A ring of file actions for Windows.</b><br>
 Drag a file, hold Alt, drop it on an action.</p>
 
-<p align="center"><a href="README.md">русский</a> · <b>English</b></p>
+<p align="center"><a href="README.md">Русский</a> · <b>English</b></p>
 
 <p align="center">
   <img src="docs/assets/hero-en.png" width="100%" alt="AltRing rings for photo, video and the quick ring"><br>
@@ -11,7 +11,7 @@ Drag a file, hold Alt, drop it on an action.</p>
 </p>
 
 <p align="center">
-  <b><a href="../../releases">Download AltRing.exe</a></b> · Windows 10/11, about 38 MB
+  <b><a href="https://github.com/BigFloppa9/AltRing/releases/latest/download/AltRing.exe">Download AltRing.exe</a></b> · Windows 10/11, about 38 MB
 </p>
 
 ## How to use
@@ -49,7 +49,18 @@ Drag a file, hold Alt, drop it on an action.</p>
   <tr align="center"><td>Audio</td><td>Folder</td><td>Win + Alt</td></tr>
 </table>
 
-Interface languages: Russian, English, Spanish, German, French.
+Interface languages: Russian, English, Spanish, German, French, Italian.
+
+## Your own modules
+
+AltRing can be extended with your own buttons and windows. A module is a single `.lua` file.
+
+- Buttons for photos, video, audio and other files, windows with sliders and switches, processing through ffmpeg.
+- Built-in buttons can be hidden, renamed and reordered, and the accent colour changed.
+- Install by dragging the `.lua` into the ring, or tray → Modules → from a file or a link. A module with the same name is replaced.
+- Modules run in a sandbox: no network, no launching programs, no access to other files.
+
+An example with a graph, spectrum and listening: [equalizer](examples/modules/equalizer.lua). Start your own from the [template](examples/modules/template.lua); the API is described in [docs/MODULES.md](docs/MODULES.md) (in Russian).
 
 ## Compared with ImageMagick
 
@@ -107,6 +118,9 @@ flowchart TB
     icons["icons.rs<br/>icons"]
     desktop["desktop.rs<br/>desktop"]
     update["update.rs<br/>updates"]
+    settings["settings.rs<br/>settings"]
+    modules["modules.rs<br/>Lua modules"]
+    panel["panel.rs<br/>module windows"]
     winrt["winrt.rs<br/>text recognition"]
   end
   subgraph work["File processing"]
@@ -131,6 +145,9 @@ flowchart TB
   editor --> items & media & pdfsign & privacy
   desktop --> win
   update --> media
+  win --> settings & modules & panel
+  modules --> media & photo & items
+  panel --> modules & editor
   winrt --> privacy
   media <--> bg
   media --> photo & pdfshrink & pdfsign & privacy & winrt & items & editor
@@ -144,7 +161,7 @@ flowchart TB
   classDef proc fill:#2ea0431f,stroke:#2ea043,color:#2ea043
   classDef out fill:#8b949e1f,stroke:#8b949e,color:#8b949e,stroke-dasharray:4 3
   class main,cli entry
-  class win,draw,editor,items,icons,desktop,update,winrt gui
+  class win,draw,editor,items,icons,desktop,update,winrt,settings,modules,panel gui
   class media,photo,bg,pdfshrink,pdfsign,privacy proc
   class ffmpeg,curl,ocr out
 ```

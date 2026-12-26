@@ -76,7 +76,7 @@ fn save(name: &str, value: usize) {
 
 unsafe fn apply_language() {
     let lang = match setting("lang") {
-        0 => match GetUserDefaultUILanguage() & 0x3ff { 0x19 => 0, 0x0a => 2, 0x07 => 3, 0x0c => 4, _ => 1 },
+        0 => match GetUserDefaultUILanguage() & 0x3ff { 0x19 => 0, 0x0a => 2, 0x07 => 3, 0x0c => 4, 0x10 => 5, _ => 1 },
         n => n - 1,
     };
     items::LANG.store(lang, Relaxed);
@@ -1363,7 +1363,7 @@ fn ask_site() {
 
 fn settings_values() -> settings::Values {
     use settings::Button;
-    let mut v = settings::Values { lang: setting("lang").min(5), replace: setting("replace") != 0, auto_update: setting("update_off") == 0, beta: setting("beta") != 0, ..Default::default() };
+    let mut v = settings::Values { lang: setting("lang").min(6), replace: setting("replace") != 0, auto_update: setting("update_off") == 0, beta: setting("beta") != 0, ..Default::default() };
     let m = manual();
     v.pressed = m.pressed;
     let since = m.asked.map_or(Duration::MAX, |a| a.elapsed());

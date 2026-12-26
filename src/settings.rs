@@ -4,8 +4,8 @@ use ab_glyph::FontVec;
 use tiny_skia::*;
 
 pub const W: f32 = 500.0;
-pub const H: f32 = 576.0;
-pub const LANGS: [&str; 6] = ["Системный", "Русский", "English", "Español", "Deutsch", "Français"];
+pub const H: f32 = 620.0;
+pub const LANGS: [&str; 7] = ["Системный", "Русский", "English", "Español", "Deutsch", "Français", "Italiano"];
 
 /// чем занята кнопка проверки обновлений
 #[derive(Clone, Default, PartialEq)]
@@ -36,11 +36,11 @@ pub enum Act { Close, Lang(usize), Replace, AutoUpdate, Beta, Check, Install }
 
 type R = (f32, f32, f32, f32);
 const CLOSE: R = (W - 48.0, 12.0, 32.0, 32.0);
-const REPLACE: R = (16.0, 214.0, W - 32.0, 70.0);
-const AUTO: R = (16.0, 326.0, W - 32.0, 40.0);
-const BETA: R = (16.0, 368.0, W - 32.0, 62.0);
-const CHECK: R = (24.0, 440.0, 220.0, 40.0);
-const INSTALL: R = (254.0, 440.0, W - 278.0, 40.0);
+const REPLACE: R = (16.0, 258.0, W - 32.0, 70.0);
+const AUTO: R = (16.0, 370.0, W - 32.0, 40.0);
+const BETA: R = (16.0, 412.0, W - 32.0, 62.0);
+const CHECK: R = (24.0, 484.0, 220.0, 40.0);
+const INSTALL: R = (254.0, 484.0, W - 278.0, 40.0);
 fn lang(i: usize) -> R { (24.0 + (i % 3) as f32 * 152.0, 92.0 + (i / 3) as f32 * 44.0, 148.0, 38.0) }
 fn inside(r: R, x: f32, y: f32) -> bool { x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3 }
 
@@ -94,17 +94,17 @@ pub fn render(font: &FontVec, v: &Values, palette: usize, accent: (u8, u8, u8), 
         fill(&mut map, r, 10.0, if on { paint(accent.0, accent.1, accent.2, 255) } else { paint(ink[0], ink[1], ink[2], 24) });
         write(&mut map, &t(name), r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 16.0, if on { on_accent } else { ink }, r.2 - 12.0, true);
     }
-    section(&mut map, "Сохранение", 200.0);
+    section(&mut map, "Сохранение", 244.0);
     fill(&mut map, REPLACE, 12.0, paint(ink[0], ink[1], ink[2], 14));
-    write(&mut map, &t("Заменять оригинал вместо копии"), 28.0, 237.0, 16.0, ink, W - 130.0, false);
-    write(&mut map, &t("Прежний файл попадает в корзину"), 28.0, 263.0, 14.0, soft(140), W - 130.0, false);
-    switch(&mut map, 237.0, v.replace);
-    section(&mut map, "Обновления", 310.0);
-    write(&mut map, &t("Проверять обновления автоматически"), 28.0, 346.0, 16.0, ink, W - 130.0, false);
-    switch(&mut map, 346.0, v.auto_update);
-    write(&mut map, &t("Участвовать в бета-версиях"), 28.0, 386.0, 16.0, ink, W - 130.0, false);
-    write(&mut map, &t("Брать самый свежий выпуск, включая пре-релизы"), 28.0, 411.0, 14.0, soft(140), W - 130.0, false);
-    switch(&mut map, 386.0, v.beta);
+    write(&mut map, &t("Заменять оригинал вместо копии"), 28.0, 281.0, 16.0, ink, W - 130.0, false);
+    write(&mut map, &t("Прежний файл попадает в корзину"), 28.0, 307.0, 14.0, soft(140), W - 130.0, false);
+    switch(&mut map, 281.0, v.replace);
+    section(&mut map, "Обновления", 354.0);
+    write(&mut map, &t("Проверять обновления автоматически"), 28.0, 390.0, 16.0, ink, W - 130.0, false);
+    switch(&mut map, 390.0, v.auto_update);
+    write(&mut map, &t("Участвовать в бета-версиях"), 28.0, 430.0, 16.0, ink, W - 130.0, false);
+    write(&mut map, &t("Брать самый свежий выпуск, включая пре-релизы"), 28.0, 455.0, 14.0, soft(140), W - 130.0, false);
+    switch(&mut map, 430.0, v.beta);
 
     match v.button {
         Button::Ready => button(&mut map, CHECK, &t("Проверить сейчас"), false, v.pressed, true),
@@ -124,8 +124,8 @@ pub fn render(font: &FontVec, v: &Values, palette: usize, accent: (u8, u8, u8), 
         }
     }
     if !v.install.is_empty() { button(&mut map, INSTALL, &v.install, true, false, true); }
-    write(&mut map, &v.verdict, 24.0, 503.0, 16.0, ink, W - 48.0, false);
-    write(&mut map, &v.found, 24.0, 527.0, 14.0, soft(160), W - 48.0, false);
+    write(&mut map, &v.verdict, 24.0, 547.0, 16.0, ink, W - 48.0, false);
+    write(&mut map, &v.found, 24.0, 571.0, 14.0, soft(160), W - 48.0, false);
     write(&mut map, &format!("{}: AltRing v{}", t("Установлено"), env!("CARGO_PKG_VERSION")), 24.0, H - 22.0, 13.0, soft(110), W - 48.0, false);
     map
 }
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn clicks_reach_every_row() {
         let mid = |r: R| hit(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        for i in 0..6 { assert_eq!(mid(lang(i)), Some(Act::Lang(i))); }
+        for i in 0..LANGS.len() { assert_eq!(mid(lang(i)), Some(Act::Lang(i))); }
         assert_eq!([CLOSE, REPLACE, AUTO, BETA, CHECK, INSTALL].map(mid), [Act::Close, Act::Replace, Act::AutoUpdate, Act::Beta, Act::Check, Act::Install].map(Some));
         assert!(caption(100.0, 20.0) && !caption(W - 30.0, 26.0) && hit(100.0, 20.0).is_none());
         assert_eq!((scale(96, 1080), scale(96, 768), scale(144, 1080), scale(96, 2160), scale(480, 4320)), (1.0, 1.0, 1.5, 2.0, 2.5));
